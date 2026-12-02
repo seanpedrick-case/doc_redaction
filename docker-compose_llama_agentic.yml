@@ -6,8 +6,8 @@
 # (same filename per repo) and -hf downloads are not shared across profiles.
 # Example CLI commands (all are recommended for 24gb VRAM systems minimum, add --build to the below commands if you want to rebuild the app images):
 
-# docker compose -f docker-compose_llama_agentic.yml --profile 35b_36 up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile 27b_38 up -d
+# docker compose -f docker-compose_llama_agentic.yml --profile 35b_36 up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-31b up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-26b up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile inkling2-mini up -d
@@ -590,10 +590,7 @@ services:
           - llama-inference
 
   # Inkling-2-Mini (Thinking Machines Lab, 26B MoE ~5B active, multimodal) UD-Q4_K_M is 16.6 GB
-  # -> fits on 24GB VRAM (Unsloth hardware table: 17-18 GB for the 4-bit). DSpark speculative
-  # decoding is not in mainline yet (ggml-org/llama.cpp#32218), so no --spec-type/--model-draft.
-  # Unsloth recommended sampling: temp 1.0, top-p 1.0, top-k 0 (off), min-p 0.0.
-  # Other commands derived from https://github.com/accelerando-developers/inkling-2-mini-llamacpp/blob/main/docker-compose.yml
+  # -> fits on 24GB VRAM (Unsloth hardware table: 17-18 GB for the 4-bit).
   inkling2-mini_q4_gguf:
     profiles: ["inkling2-mini"]
     image: ghcr.io/ggml-org/llama.cpp:server-cuda13
@@ -605,13 +602,13 @@ services:
       - --mmproj-url
       - https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/mmproj-F16.gguf
       - --ctx-size
-      - "114688" # Model natively supports 1M ctx; reduce this if VRAM is tight on 24GB
-      # - -dev # Splitting with this model leads to a big slowdown - not advised
-      # - "cuda0,cuda1"
-      # - --split-mode
-      # - "layer"
+      - "114688"
+      - -dev
+      - "cuda0,cuda1"
+      - --split-mode
+      - "layer"
       - -ub
-      - "128" # Greater than this will lead to CUDA OOM errors even on 24GB with multi GPU
+      - "384" # Greater than this will lead to CUDA OOM errors even on 24GB with multi GPU
       - --fit
       - "off"
       - --jinja
@@ -648,6 +645,10 @@ services:
       - "12"
       - --threads-batch
       - "12"
+      - --spec-type
+      - "draft-dspark"
+      - --spec-draft-n-max
+      - "3"
     ports:
       - "8004:8080"
     volumes:
