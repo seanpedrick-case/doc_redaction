@@ -761,7 +761,9 @@ def _score_deepeval_metric(
             if _deepeval_judge_model() is None:
                 from deepeval_metrics import deepeval_judge_setup_hint
 
-                return _skipped(name, deepeval_judge_setup_hint())
+                hint = deepeval_judge_setup_hint()
+                print(f"[deepeval] {name}: skipped — {hint}", flush=True)
+                return _skipped(name, hint)
         return _skipped(name, "No metric configured for this run.")
 
     metric = metrics[-1]
@@ -794,15 +796,26 @@ def _score_deepeval_metric(
     except Exception:
         pass
 
+    judge_start = time.perf_counter()
     try:
         metric.measure(test_case)
-        return _metric_row(name, metric)
+        row = _metric_row(name, metric)
+        row["duration_s"] = round(time.perf_counter() - judge_start, 3)
+        print(
+            f"[deepeval] {name}: pass={row['pass']} score={row['score']:.3f} "
+            f"in {row['duration_s']}s",
+            flush=True,
+        )
+        return row
     except Exception as exc:
+        duration_s = round(time.perf_counter() - judge_start, 3)
+        print(f"[deepeval] {name}: ERROR after {duration_s}s: {exc}", flush=True)
         if name == "tool_correctness":
             fallback = _deterministic_tool_match(gold_case_dir, tool_args)
             fallback["reason"] = (
                 f"{fallback.get('reason', '')} (DeepEval: {exc})".strip()
             )
+            fallback["duration_s"] = duration_s
             return fallback
         return {
             "name": name,
@@ -810,6 +823,7 @@ def _score_deepeval_metric(
             "skipped": False,
             "score": 0.0,
             "reason": str(exc),
+            "duration_s": duration_s,
         }
 
 

@@ -26,6 +26,12 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "model_name",
     "agent_orchestrator",
     "agent_model_name",
+    "agent_llm_input_tokens",
+    "agent_llm_output_tokens",
+    "vlm_total_input_tokens",
+    "vlm_total_output_tokens",
+    "llm_total_input_tokens",
+    "llm_total_output_tokens",
     "ocr_method",
     "pii_method",
     "pii_llm_model",
@@ -93,6 +99,72 @@ def agent_eval_run_summary_csv_enabled() -> bool:
     if app_csv is not None and app_csv():
         return True
     return agent_eval_deepeval_tracing_enabled()
+
+
+USAGE_TOKEN_FIELDS: tuple[str, ...] = (
+    "vlm_total_input_tokens",
+    "vlm_total_output_tokens",
+    "llm_total_input_tokens",
+    "llm_total_output_tokens",
+)
+
+
+def _usage_log_candidates() -> list[Path]:
+    """Candidate usage-log CSV paths (tools.config first, then common fallbacks)."""
+    candidates: list[Path] = []
+    try:
+        from tools.config import USAGE_LOG_FILE_NAME, USAGE_LOGS_FOLDER
+
+        candidates.append(Path(str(USAGE_LOGS_FOLDER)) / str(USAGE_LOG_FILE_NAME))
+    except Exception:
+        pass
+    repo_root, _, _ = _ensure_agent_imports()
+    candidates.append(repo_root / "usage" / "usage_log.csv")
+    candidates.append(repo_root / "output" / "usage" / "usage_log.csv")
+    candidates.append(repo_root / "output" / "usage_log.csv")
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for p in candidates:
+        rp = p.resolve()
+        if rp not in seen:
+            seen.add(rp)
+            unique.append(rp)
+    return unique
+
+
+def latest_usage_tokens_for_doc(pdf_name: str) -> dict[str, Any]:
+    """Latest usage-log token totals for a redact run of *pdf_name*.
+
+    Mirrors the main app's ``usage_log.csv`` VLM/LLM token columns into the
+    benchmark summary. Returns a dict with any of :data:`USAGE_TOKEN_FIELDS`.
+    """
+    name = (pdf_name or "").strip()
+    if not name:
+        return {}
+    for log_path in _usage_log_candidates():
+        if not log_path.is_file():
+            continue
+        try:
+            with log_path.open(encoding="utf-8-sig", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+        except (OSError, csv.Error):
+            continue
+        for row in reversed(rows):
+            doc = str(row.get("doc_full_file_name_textbox") or "")
+            task = str(row.get("task") or "")
+            if doc == name or doc.endswith(name) or name.endswith(doc):
+                if "redact" not in task.casefold():
+                    continue
+                out: dict[str, Any] = {}
+                for field in USAGE_TOKEN_FIELDS:
+                    raw = str(row.get(field) or "").strip()
+                    if raw:
+                        try:
+                            out[field] = int(float(raw))
+                        except ValueError:
+                            out[field] = raw
+                return out
+    return {}
 
 
 def default_summary_csv_path() -> Path:
@@ -487,6 +559,12 @@ def append_eval_run_summary_row(
         "task_instructions_preview": (task_instructions or "")[:500],
         "orchestrator": (os.environ.get("AGENT_ORCHESTRATOR") or "").strip(),
         "model_name": _model_label(),
+        "agent_llm_input_tokens": summary.get("agent_llm_input_tokens", ""),
+        "agent_llm_output_tokens": summary.get("agent_llm_output_tokens", ""),
+        "vlm_total_input_tokens": summary.get("vlm_total_input_tokens", ""),
+        "vlm_total_output_tokens": summary.get("vlm_total_output_tokens", ""),
+        "llm_total_input_tokens": summary.get("llm_total_input_tokens", ""),
+        "llm_total_output_tokens": summary.get("llm_total_output_tokens", ""),
         "gold_case_path": summary.get("gold_case") or summary.get("fixture") or "",
         "eval_turn_kind": summary.get("eval_turn_kind") or "",
         "follow_up_steer_count": summary.get("follow_up_steer_count", ""),
@@ -592,6 +670,21 @@ def append_regression_run_row(
     task = ""
     if instructions_path.is_file():
         task = instructions_path.read_text(encoding="utf-8")[:500]
+
+    # Agent orchestrator token usage, persisted by write_run_artifacts.
+    turn_meta_path = run_dir / "turn_meta.json"
+    if turn_meta_path.is_file():
+        try:
+            turn_meta = json.loads(turn_meta_path.read_text(encoding="utf-8"))
+            if isinstance(turn_meta, dict):
+                summary.setdefault(
+                    "agent_llm_input_tokens", turn_meta.get("llm_input_tokens", "")
+                )
+                summary.setdefault(
+                    "agent_llm_output_tokens", turn_meta.get("llm_output_tokens", "")
+                )
+        except (OSError, json.JSONDecodeError):
+            pass
 
     prev_orch = os.environ.get("AGENT_ORCHESTRATOR")
     os.environ["AGENT_ORCHESTRATOR"] = orchestrator

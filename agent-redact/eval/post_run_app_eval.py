@@ -329,6 +329,17 @@ def write_app_post_run_eval(
         "pii_method": settings.pii_identification_method or None,
         "derived_instructions": derived,
     }
+    # Mirror the app usage log's VLM/LLM token totals for this document into the
+    # eval summary so they land in eval_run_summary.csv too.
+    try:
+        ensure_eval_import_path()
+        from eval_run_summary_csv import latest_usage_tokens_for_doc
+
+        for token_key, token_val in latest_usage_tokens_for_doc(pdf_path.name).items():
+            summary.setdefault(token_key, token_val)
+    except Exception:
+        logger.debug("Usage token mirror failed", exc_info=True)
+
     summary_path = run_dir / "eval_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 

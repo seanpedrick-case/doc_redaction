@@ -38,7 +38,7 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "gradio>=6.32.0,<7",
+    "gradio>=6.33.0,<7",
     "gradio-pdf-redaction>=0.0.25,<1",
     "gradio_image_annotation_redaction>=0.7.4,<1",
     "spaces",
@@ -105,7 +105,7 @@ vlm = [
 
 # Run Gradio as an mcp server
 mcp = [
-    "gradio[mcp]>=6.32.0,<7"
+    "gradio[mcp]>=6.33.0,<7"
 ]
 
 [project.urls]
