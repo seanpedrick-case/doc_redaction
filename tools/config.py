@@ -344,6 +344,13 @@ APP_CONFIG_PATH = get_or_create_env_var(
 
 if APP_CONFIG_PATH:
     if os.path.exists(APP_CONFIG_PATH):
+        # Agent configs (agent.env / pi_agent.env) fall back to app_config.env for any
+        # variable they do not define (e.g. CUSTOM_VLM_BACKEND): load app_config.env
+        # first with override=False, then the agent file on top.
+        if APP_CONFIG_FILE in ("agent.env", "pi_agent.env"):
+            app_config_fallback = CONFIG_FOLDER + "app_config.env"
+            if os.path.exists(app_config_fallback):
+                load_dotenv(app_config_fallback, override=False)
         print(f"Loading app variables from config file {APP_CONFIG_PATH}")
         # Do not override task/compose env (e.g. ECS ``AGENT_DEFAULT_PROVIDER``).
         load_dotenv(APP_CONFIG_PATH, override=False)
@@ -2156,11 +2163,20 @@ else:
 
 # Backend used for CUSTOM_VLM_FACES / CUSTOM_VLM_SIGNATURE (face/signature detection).
 # One of: 'transformers_vlm', 'inference_vlm', 'bedrock_vlm'.
+# Bedrock is only usable when AWS is actually available (RUN_AWS_FUNCTIONS or env keys);
+# with neither set, fall back to the local inference server so local runs don't hard-fail.
+_AWS_VLM_AVAILABLE = RUN_AWS_FUNCTIONS or bool(AWS_ACCESS_KEY and AWS_SECRET_KEY)
 CUSTOM_VLM_BACKEND = (
     get_or_create_env_var("CUSTOM_VLM_BACKEND", "bedrock_vlm").strip().lower()
 )
 if CUSTOM_VLM_BACKEND not in ("transformers_vlm", "inference_vlm", "bedrock_vlm"):
-    CUSTOM_VLM_BACKEND = "bedrock_vlm"
+    CUSTOM_VLM_BACKEND = "bedrock_vlm" if _AWS_VLM_AVAILABLE else "inference_vlm"
+if CUSTOM_VLM_BACKEND == "bedrock_vlm" and not _AWS_VLM_AVAILABLE:
+    print(
+        "CUSTOM_VLM_BACKEND=bedrock_vlm but RUN_AWS_FUNCTIONS=False and no AWS access keys "
+        "are set; falling back to 'inference_vlm' for CUSTOM_VLM face/signature detection."
+    )
+    CUSTOM_VLM_BACKEND = "inference_vlm"
 
 # Minimum confidence for CUSTOM_VLM face/signature detections to be kept.
 # Values can be provided either as 0..1 or 0..100. Internally interpreted as 0..1.

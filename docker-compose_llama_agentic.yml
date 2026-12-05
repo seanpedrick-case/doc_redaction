@@ -11,6 +11,7 @@
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-31b up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-26b up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile inkling2-mini up -d
+# docker compose -f docker-compose_llama_agentic.yml --profile qwen4-35b up -d
 
 # Optional Gradio post-run eval (DeepEval / eval_summary.json): set INSTALL_AGENT_EVAL=1
 # in .env (or the shell) and rebuild the agent image:
@@ -28,6 +29,7 @@
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-31b up -d agent-gemma-31b
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-26b up -d agent-gemma-26b
 # docker compose -f docker-compose_llama_agentic.yml --profile inkling2-mini up -d agent-inkling2-mini
+# docker compose -f docker-compose_llama_agentic.yml --profile qwen4-35b up -d agent-qwen4-35b
 
 # Cloud-backed agent (no local llama.cpp GPU model; redaction app still runs locally):
 # Set GEMINI_API_KEY (and optionally GOOGLE_API_KEY) in .env or config/agent.env before starting agent-gemini.
@@ -42,10 +44,24 @@
 # Optional Docker-only settings for redaction-app services: copy settings into
 # config/docker_app_config.env (see config/docker_app_config.env.example). Loaded
 # at container start; values in each service's environment: block override these.
+#
+# The repo-base .env is also loaded into the app/agent containers via env_file
+# (last entry, so it wins over config/agent.env / config/docker_app_config.env for
+# the same key) — set DeepEval judge vars there, e.g. USE_BEDROCK_JUDGE=1,
+# DEEPEVAL_BEDROCK_MODEL=anthropic.claude-sonnet-4-6, DEEPEVAL_BEDROCK_REGION,
+# plus AWS_REGION / AWS_PROFILE / AWS_ACCESS_KEY_ID etc. for Bedrock auth.
+# Optional pass-through vars use null form (no value) so they are omitted when
+# unset instead of shadowing env_file with an empty string.
 
 x-redaction-app-env: &redaction-app-env
   env_file:
     - path: config/docker_app_config.env
+      required: false
+    # Repo-base .env last so its values also land in the container and win over
+    # config/docker_app_config.env for the same key (e.g. DeepEval judge vars
+    # USE_BEDROCK_JUDGE / DEEPEVAL_BEDROCK_MODEL). Keys pinned in a service's
+    # environment: block still take precedence over env_file.
+    - path: .env
       required: false
 
 x-redaction-app-volumes: &redaction-app-volumes
@@ -67,6 +83,11 @@ x-agent-common: &agent-common
     - path: config/agent.env
       required: false
     - path: config/pi_agent.env
+      required: false
+    # Repo-base .env last so its values also land in the agent container and win
+    # over config/agent.env for the same key (e.g. USE_BEDROCK_JUDGE=1,
+    # DEEPEVAL_BEDROCK_MODEL=... to point DeepEval metrics at Bedrock).
+    - path: .env
       required: false
   ports:
     - "7862:7862"
@@ -108,10 +129,13 @@ x-agent-env: &agent-env
   GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
   AWS_REGION: ${AWS_REGION:-eu-west-2}
   AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-${AWS_REGION:-eu-west-2}}
-  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-  AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
-  AWS_PROFILE: ${AWS_PROFILE:-}
+  # Null form (no value) = pass through from .env/shell only when set; when unset
+  # the variable is omitted so env_file values (config/agent.env, .env) apply.
+  # The old `${VAR:-}` form set an empty string that shadowed env_file.
+  AWS_ACCESS_KEY_ID:
+  AWS_SECRET_ACCESS_KEY:
+  AWS_SESSION_TOKEN:
+  AWS_PROFILE:
   RUN_AWS_FUNCTIONS: ${RUN_AWS_FUNCTIONS:-False}
   PRIORITISE_SSO_OVER_AWS_ENV_ACCESS_KEYS: ${PRIORITISE_SSO_OVER_AWS_ENV_ACCESS_KEYS:-True}
   # Optional GuardDuty upload malware scan (needs RUN_AWS_FUNCTIONS=True + bucket)
@@ -674,9 +698,98 @@ services:
         aliases:
           - llama-inference
 
+  # Qwen4-35B-A3B (35B MoE, 3B active, multimodal, 1M native context) UD-IQ4_XS is ~19.1 GiB + an 11.5 GB engram shard.
+  # Unsloth recommends UD-IQ4_XS for 24GB VRAM GPUs; the n-gram engram table (per_layer_token_embd) is paged from
+  # SSD/CPU via --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU, saving >30% VRAM.
+  # Sampling per https://unsloth.ai/docs/models/qwen4 thinking mode: temp 1.0, top-p 0.95, top-k 20, min-p 0.0,
+  # presence-penalty 0.0, repeat-penalty 1.0. MTP speculative decoding is embedded in the GGUF (draft-mtp, n-max 2).
+  qwen4-35b_iq4xs_gguf:
+    profiles: ["qwen4-35b"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13
+    command:
+      - -hf
+      - unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS
+      - --mmproj-url
+      - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-BF16.gguf
+      - --n-gpu-layers
+      - "-1"
+      - --ctx-size
+      - "131072"
+      - --load-mode
+      - "mmap"
+      - --lazy-mode
+      - "on"
+      - -ot
+      - "per_layer_token_embd=CPU"
+      - --fit
+      - "off"
+      - --temp
+      - "1.0"
+      - --top-k
+      - "20"
+      - --top-p
+      - "0.95"
+      - --min-p
+      - "0.0"
+      - --presence-penalty
+      - "0.0"
+      - --repeat-penalty
+      - "1"
+      - --jinja
+      - --chat-template-file
+      - /templates/chat_template.jinja
+      - --chat-template-kwargs
+      - "{\"preserve_thinking\": true}"
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - --no-warmup
+      - --seed
+      - "42"
+      - --n-cpu-moe
+      - "0" # Increase this value to fit within your available VRAM
+      - --image_min_tokens
+      - "300"
+      - --parallel
+      - "1"
+      - --cache-type-k
+      - "q8_0"
+      - --cache-type-v
+      - "q8_0"
+      - --spec-type
+      - "draft-mtp"
+      - --spec-draft-n-max
+      - "2"
+    ports:
+      - "8006:8080"
+    volumes:
+      - ./models:/models
+      - ./skills/chat_template.jinja:/templates/chat_template.jinja:ro
+      - hf-llama-cache-qwen4-35b:/root/.cache/llama.cpp
+      - hf-hub-cache-qwen4-35b:/root/.cache/huggingface
+    pull_policy: always
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/v1/models >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 8
+      start_period: 1200s
+    networks:
+      redaction-net-llama:
+        aliases:
+          - llama-inference
+
   redaction-app-llama:
     <<: *redaction-app-env
-    profiles: ["35b_36", "27b_36", "27b_38", "gemma4-31b", "gemma4-26b", "inkling2-mini"]
+    profiles: ["35b_36", "27b_36", "27b_38", "gemma4-31b", "gemma4-26b", "inkling2-mini", "qwen4-35b"]
     image: redaction-app-main
     build:
       context: .              # Look in the current folder
@@ -706,6 +819,9 @@ services:
         condition: service_healthy
         required: false
       inkling2-mini_q4_gguf:
+        condition: service_healthy
+        required: false
+      qwen4-35b_iq4xs_gguf:
         condition: service_healthy
         required: false
     environment:
@@ -848,7 +964,9 @@ services:
       - PRIORITISE_SSO_OVER_AWS_ENV_ACCESS_KEYS=${PRIORITISE_SSO_OVER_AWS_ENV_ACCESS_KEYS:-True}
       - AWS_REGION=${AWS_REGION:-eu-west-2}
       - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-${AWS_REGION:-eu-west-2}}
-      - AWS_PROFILE=${AWS_PROFILE:-}
+      # List form without '=' (null): pass through from .env only when set,
+      # otherwise omit so the env_file chain (docker_app_config.env, then .env) applies.
+      - AWS_PROFILE
       - USAGE_LOG_FILE_NAME=usage_log.csv
       - SAVE_LOGS_TO_CSV=True
       - SAVE_LOGS_TO_DYNAMODB=False
@@ -967,6 +1085,21 @@ services:
       AGENT_LLAMA_MAX_TOKENS: ${AGENT_LLAMA_MAX_TOKENS:-16384}
       AGENT_VLM_MODEL: ${AGENT_VLM_MODEL:-unsloth/Inkling-2-Mini-GGUF}
 
+  agent-qwen4-35b:
+    <<: *agent-common
+    profiles: ["qwen4-35b"]
+    depends_on:
+      qwen4-35b_iq4xs_gguf:
+        condition: service_healthy
+      redaction-app-llama:
+        condition: service_started
+    environment:
+      <<: *agent-env
+      AGENT_LLAMA_MODEL_ID: ${AGENT_LLAMA_MODEL_ID:-unsloth/Qwen4-35B-A3B-GGUF}
+      AGENT_LLAMA_CONTEXT_WINDOW: ${AGENT_LLAMA_CONTEXT_WINDOW:-131072}
+      AGENT_LLAMA_MAX_TOKENS: ${AGENT_LLAMA_MAX_TOKENS:-65536}
+      AGENT_VLM_MODEL: ${AGENT_VLM_MODEL:-unsloth/Qwen4-35B-A3B-GGUF}
+
   agent-gemini:
     <<: *agent-common
     profiles: ["agent-gemini"]
@@ -1024,4 +1157,6 @@ volumes:
   hf-hub-cache-gemma4-26b:
   hf-llama-cache-inkling2-mini:
   hf-hub-cache-inkling2-mini:
+  hf-llama-cache-qwen4-35b:
+  hf-hub-cache-qwen4-35b:
   agent-sessions:
