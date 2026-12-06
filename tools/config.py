@@ -342,11 +342,34 @@ APP_CONFIG_PATH = get_or_create_env_var(
     "APP_CONFIG_PATH", CONFIG_FOLDER + APP_CONFIG_FILE
 )  # e.g. config/app_config.env
 
+
+def _load_app_config_files(
+    app_config_path: str, app_config_file: str, config_folder: str
+) -> None:
+    """
+    Load the app config file into the process env.
+
+    For agentic tasks (``agent.env`` / ``pi_agent.env``), the agent file has priority
+    over ``app_config.env``: load the agent file first with ``override=False`` (the
+    real process env still wins), then ``app_config.env`` as a fallback for keys the
+    agent file does not define (e.g. ``CUSTOM_VLM_BACKEND``).
+    """
+    if not app_config_path or not os.path.exists(app_config_path):
+        return
+    print(f"Loading app variables from config file {app_config_path}")
+    # Do not override task/compose env (e.g. ECS ``AGENT_DEFAULT_PROVIDER``).
+    load_dotenv(app_config_path, override=False)
+    if app_config_file in ("agent.env", "pi_agent.env"):
+        app_config_fallback = config_folder + "app_config.env"
+        if os.path.exists(app_config_fallback) and os.path.abspath(
+            app_config_fallback
+        ) != os.path.abspath(app_config_path):
+            # Fallback only — agent.env (loaded above) and the real process env win.
+            load_dotenv(app_config_fallback, override=False)
+
+
 if APP_CONFIG_PATH:
-    if os.path.exists(APP_CONFIG_PATH):
-        print(f"Loading app variables from config file {APP_CONFIG_PATH}")
-        # Do not override task/compose env (e.g. ECS ``AGENT_DEFAULT_PROVIDER``).
-        load_dotenv(APP_CONFIG_PATH, override=False)
+    _load_app_config_files(APP_CONFIG_PATH, APP_CONFIG_FILE, CONFIG_FOLDER)
 
 ###
 # AWS OPTIONS
@@ -2156,11 +2179,20 @@ else:
 
 # Backend used for CUSTOM_VLM_FACES / CUSTOM_VLM_SIGNATURE (face/signature detection).
 # One of: 'transformers_vlm', 'inference_vlm', 'bedrock_vlm'.
+# Bedrock is only usable when AWS is actually available (RUN_AWS_FUNCTIONS or env keys);
+# with neither set, fall back to the local inference server so local runs don't hard-fail.
+_AWS_VLM_AVAILABLE = RUN_AWS_FUNCTIONS or bool(AWS_ACCESS_KEY and AWS_SECRET_KEY)
 CUSTOM_VLM_BACKEND = (
     get_or_create_env_var("CUSTOM_VLM_BACKEND", "bedrock_vlm").strip().lower()
 )
 if CUSTOM_VLM_BACKEND not in ("transformers_vlm", "inference_vlm", "bedrock_vlm"):
-    CUSTOM_VLM_BACKEND = "bedrock_vlm"
+    CUSTOM_VLM_BACKEND = "bedrock_vlm" if _AWS_VLM_AVAILABLE else "inference_vlm"
+if CUSTOM_VLM_BACKEND == "bedrock_vlm" and not _AWS_VLM_AVAILABLE:
+    print(
+        "CUSTOM_VLM_BACKEND=bedrock_vlm but RUN_AWS_FUNCTIONS=False and no AWS access keys "
+        "are set; falling back to 'inference_vlm' for CUSTOM_VLM face/signature detection."
+    )
+    CUSTOM_VLM_BACKEND = "inference_vlm"
 
 # Minimum confidence for CUSTOM_VLM face/signature detections to be kept.
 # Values can be provided either as 0..1 or 0..100. Internally interpreted as 0..1.

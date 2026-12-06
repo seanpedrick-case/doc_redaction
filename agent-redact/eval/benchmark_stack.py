@@ -79,6 +79,30 @@ def effective_ocr_method_label(settings: AppEvalRedactionSettings) -> str:
     return text
 
 
+def agent_ocr_tool_value(overrides: BenchmarkStackOverrides | None) -> str | None:
+    """Map main-surface OCR flag names to the agent-side ``doc_redact`` ocr_method value.
+
+    Accepts the same names as the main surface: ``--chosen-local-ocr-model`` values
+    such as ``tesseract``, ``paddle``, ``hybrid-paddle-inference-server``,
+    ``inference-server``, or the text-extraction labels via ``--ocr-method``
+    (e.g. ``Local model - selectable text`` -> ``Local text``).
+    """
+    if overrides is None:
+        return None
+    text = (overrides.text_extraction_method or "").strip()
+    local = (overrides.chosen_local_ocr_model or "").strip()
+    if not text and not local:
+        return None
+    try:
+        from tools.agentcore_harness import ui_ocr_method_to_tool_value
+
+        return ui_ocr_method_to_tool_value(
+            text or _local_ocr_text_extract_option(), local
+        )
+    except ImportError:
+        return local or text or None
+
+
 def overrides_from_argv(
     *,
     ocr_method: str | None,

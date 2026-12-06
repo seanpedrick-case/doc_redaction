@@ -75,6 +75,7 @@ class HarnessRunDefaults:
     handwrite_signature_checkbox: list[str] | None = None
     page_min: int = 0
     page_max: int = 0
+    pin_stack: bool = False
 
 
 @dataclass
@@ -513,6 +514,10 @@ class HarnessSession:
         out_dir = secure_path_join(self.session_dir, REDACT_OUTPUT_DIR)
         out_dir.mkdir(parents=True, exist_ok=True)
         d = self.defaults
+        if d.pin_stack:
+            # Benchmark CLI/env overrides hard-pin the stack: the agent's own
+            # ocr_method/pii_method args are ignored for redaction app calls.
+            args = {**args, "ocr_method": d.ocr_method, "pii_method": d.pii_method}
 
         def merged(key: str, base: list[str]) -> list[str] | None:
             extra = [str(x) for x in (args.get(key) or []) if str(x).strip()]

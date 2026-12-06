@@ -11,11 +11,13 @@ ensure_agent_redact_paths()
 
 from pi_session_usage import (  # noqa: E402
     TokenUsageTotals,
+    estimate_usage_from_jsonl,
     sum_usage_from_jsonl,
     sum_usage_from_messages,
     totals_from_stats_payload,
     totals_from_usage_dict,
     usage_for_completed_turn,
+    usage_from_jsonl,
 )
 
 
@@ -92,3 +94,78 @@ def test_usage_for_completed_turn_prefers_stats_delta():
 
 def test_totals_from_stats_payload_empty():
     assert totals_from_stats_payload(None) == TokenUsageTotals()
+
+
+def _write_session(path, entries):
+    path.write_text(
+        "\n".join(json.dumps(entry) for entry in entries) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _msg(role, content, usage=None):
+    message = {"role": role, "content": [{"type": "text", "text": content}]}
+    if usage is not None:
+        message["usage"] = usage
+    return {"type": "message", "message": message}
+
+
+def test_estimate_usage_from_jsonl_cumulative_input_and_compaction(tmp_path):
+    log = tmp_path / "session.jsonl"
+    _write_session(
+        log,
+        [
+            {"type": "session", "id": "s1"},
+            _msg("user", "aaaa"),
+            _msg("assistant", "bb"),
+            _msg("toolResult", "cccccc"),
+            _msg("assistant", "dddd"),
+            {"type": "compaction", "summary": "xx"},
+            _msg("assistant", "e"),
+        ],
+    )
+    # len-based counter: 1 token per character
+    totals = estimate_usage_from_jsonl(log, count_tokens=len)
+    # assistant 1: input = user(4); assistant 2: input = 4 + 2 + 6 = 12;
+    # after compaction context resets to summary(2): assistant 3: input = 2
+    assert totals.input == 4 + 12 + 2
+    assert totals.output == 2 + 4 + 1
+
+
+def test_usage_from_jsonl_prefers_real_usage(tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_SESSION_ESTIMATE_TOKENS", "1")
+    log = tmp_path / "session.jsonl"
+    _write_session(
+        log,
+        [
+            _msg("user", "aaaa"),
+            _msg("assistant", "bb", usage={"input": 50, "output": 7}),
+        ],
+    )
+    totals = usage_from_jsonl(log)
+    assert totals.input == 50
+    assert totals.output == 7
+
+
+def test_usage_from_jsonl_estimates_when_usage_zero(tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_SESSION_ESTIMATE_TOKENS", "1")
+    monkeypatch.delenv("AGENT_LLAMA_BASE_URL", raising=False)
+    monkeypatch.setenv("PI_SESSION_CHARS_PER_TOKEN", "1")
+    log = tmp_path / "session.jsonl"
+    _write_session(
+        log,
+        [
+            _msg("user", "aaaa"),
+            _msg("assistant", "bb", usage={"input": 0, "output": 0}),
+        ],
+    )
+    totals = usage_from_jsonl(log)
+    assert totals.input == 4
+    assert totals.output == 2
+
+
+def test_usage_from_jsonl_estimate_disabled_returns_zeros(tmp_path, monkeypatch):
+    monkeypatch.setenv("PI_SESSION_ESTIMATE_TOKENS", "0")
+    log = tmp_path / "session.jsonl"
+    _write_session(log, [_msg("assistant", "bb", usage={"input": 0, "output": 0})])
+    assert usage_from_jsonl(log) == TokenUsageTotals()

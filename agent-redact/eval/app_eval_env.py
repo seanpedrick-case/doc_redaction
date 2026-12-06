@@ -82,12 +82,16 @@ def app_eval_task_completion_affects_overall() -> bool:
 def app_eval_deepeval_metrics_enabled() -> bool:
     """Whether main-app post-run eval runs DeepEval ``task_completion`` (judge).
 
-    This is **not** tied to ``AGENT_EVAL_DEEPEVAL_TRACING`` (that flag only enables
-    LangChain/DeepEval callbacks on the **agent** orchestrator).
+    Default: **on** when ``APP_EVAL_ENABLED`` is true. Two switches control it:
 
-    Default: **on** when ``APP_EVAL_ENABLED`` is true. Opt out with
-    ``APP_EVAL_DEEPEVAL_METRICS=0`` if you only want deterministic gates in
-    ``eval_summary.json``.
+    - ``APP_EVAL_DEEPEVAL_METRICS`` — explicit opt in/out for the main app.
+      When set, it always wins.
+    - ``AGENT_EVAL_DEEPEVAL_TRACING`` — shared DeepEval switch (also read by the
+      agent orchestrator's LangChain/DeepEval callbacks). Used as a fallback only
+      when ``APP_EVAL_DEEPEVAL_METRICS`` is unset, so setting this flag to ``0`` in
+      ``config/app_config.env`` disables the main-app judge while ``=1`` in
+      ``config/agent.env`` keeps it on for agentic runs (agent.env wins over
+      app_config.env in agent containers).
     """
     if not app_eval_enabled():
         return False
@@ -96,8 +100,9 @@ def app_eval_deepeval_metrics_enabled() -> bool:
         return False
     if raw in {"1", "true", "yes", "on"}:
         return True
-    # Unset: run DeepEval when app eval is on (do not require agent tracing flag).
-    return True
+    # Unset: fall back to the shared AGENT_EVAL_DEEPEVAL_TRACING switch, defaulting
+    # to on when app eval is enabled and neither flag is set.
+    return _env_truthy("AGENT_EVAL_DEEPEVAL_TRACING", default=True)
 
 
 def app_gold_match_mode() -> str:

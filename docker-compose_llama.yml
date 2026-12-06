@@ -13,6 +13,7 @@
 # docker compose -f docker-compose_llama.yml --profile gemma4-31b up -d --build
 # docker compose -f docker-compose_llama.yml --profile gemma4-26b up -d
 # docker compose -f docker-compose_llama.yml --profile inkling2-mini up -d
+# docker compose -f docker-compose_llama.yml --profile qwen4-35b up -d
 
 # Recommended for 16gb VRAM systems
 # docker compose -f docker-compose_llama.yml --profile 9b up -d
@@ -28,6 +29,10 @@
 x-redaction-app-env: &redaction-app-env
   env_file:
     - path: config/docker_app_config.env
+      required: false
+    # Repo-base .env last so its values also land in the container and win over
+    # config/docker_app_config.env for the same key (e.g. DeepEval judge vars).
+    - path: .env
       required: false
 
 x-redaction-app-volumes: &redaction-app-volumes
@@ -614,9 +619,91 @@ services:
         aliases:
           - llama-inference
 
+  # Qwen4-35B-A3B (35B MoE, 3B active, multimodal, 1M native ctx) UD-IQ4_XS is ~19.1 GiB + an 11.5 GB engram shard
+  # -> fits on 24GB VRAM with the n-gram engram table paged from SSD/CPU
+  # (--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU, saves >30% VRAM per Unsloth).
+  # MTP speculative decoding is embedded in the GGUF (draft-mtp, n-max 2 per Unsloth Qwen4 docs).
+  qwen4-35b_iq4xs_gguf:
+    profiles: ["qwen4-35b"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13
+    command:
+      - -hf
+      - unsloth/Qwen4-35B-A3B-GGUF
+      - --hf-file
+      - UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+      - --mmproj-url
+      - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-BF16.gguf
+      - --n-gpu-layers
+      - "-1"
+      - --ctx-size
+      - "32768" # Model natively supports 1M ctx; reduce this if VRAM is tight on 24GB
+      - --load-mode
+      - "mmap"
+      - --lazy-mode
+      - "on"
+      - -ot
+      - "per_layer_token_embd=CPU"
+      - --fit
+      - "off"
+      - --temp
+      - "0.6"
+      - --top-k
+      - "20"
+      - --top-p
+      - "0.8"
+      - --min-p
+      - "0.0"
+      - --frequency-penalty
+      - "1"
+      - --presence-penalty
+      - "1"
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - --no-warmup
+      - --seed
+      - "42"
+      - --n-cpu-moe
+      - "0" # Increase this value to fit within your available VRAM
+      - --image_min_tokens
+      - "300"
+      - --cache-type-k
+      - "q8_0"
+      - --cache-type-v
+      - "q8_0"
+      - --spec-type
+      - "draft-mtp"
+      - --spec-draft-n-max
+      - "2"
+    ports:
+      - "8007:8080"
+    volumes:
+      - ./models:/models
+      - hf-llama-cache-qwen4-35b:/root/.cache/llama.cpp
+      - hf-hub-cache-qwen4-35b:/root/.cache/huggingface
+    pull_policy: always
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/v1/models >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 8
+      start_period: 1200s
+    networks:
+      redaction-net-llama:
+        aliases:
+          - llama-inference
+
   redaction-app-llama:
     <<: *redaction-app-env
-    profiles: ["35b_36", "27b_36", "27b_38", "35b", "27b", "9b", "gemma4-31b", "gemma4-26b", "gemma4-12b", "inkling2-mini"]
+    profiles: ["35b_36", "27b_36", "27b_38", "35b", "27b", "9b", "gemma4-31b", "gemma4-26b", "gemma4-12b", "inkling2-mini", "qwen4-35b"]
     image: redaction-app-main
     build:
       context: .              # Look in the current folder
@@ -651,6 +738,9 @@ services:
         condition: service_healthy
         required: false
       inkling2-mini_q4_gguf:
+        condition: service_healthy
+        required: false
+      qwen4-35b_iq4xs_gguf:
         condition: service_healthy
         required: false
     environment:
@@ -725,3 +815,5 @@ volumes:
   hf-hub-cache-gemma4-12b:
   hf-llama-cache-inkling2-mini:
   hf-hub-cache-inkling2-mini:
+  hf-llama-cache-qwen4-35b:
+  hf-hub-cache-qwen4-35b:

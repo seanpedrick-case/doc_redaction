@@ -128,6 +128,9 @@ class TurnResult:
     tool_args: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
     elapsed_s: float = 0.0
+    llm_input_tokens: int = 0
+    llm_output_tokens: int = 0
+    final_output: str = ""
 
 
 @dataclass
@@ -271,8 +274,34 @@ def run_agent_turn(
             runtime.apply_backend(prov, mod)
         elif prov:
             runtime.set_model(prov, mod or "")
+    usage_baseline = None
+    if orchestrator == "pi":
+        try:
+            from pi_session_usage import resolve_session_token_usage
+
+            usage_baseline = resolve_session_token_usage(runtime)
+        except Exception:
+            usage_baseline = None
     try:
         result = _consume_prompt_events(runtime, prompt, timeout_s=timeout_s)
+        if orchestrator == "pi":
+            # Capture orchestrator token usage before the runtime is closed.
+            try:
+                from pi_session_usage import usage_for_completed_turn
+
+                usage = usage_for_completed_turn(runtime, usage_baseline)
+                result.llm_input_tokens = usage.llm_input_tokens
+                result.llm_output_tokens = usage.llm_output_tokens
+            except Exception:
+                pass
+            try:
+                from pi_session_usage import last_assistant_text_from_messages
+
+                result.final_output = last_assistant_text_from_messages(
+                    runtime.get_messages()
+                )
+            except Exception:
+                pass
     finally:
         try:
             runtime.close()
@@ -313,6 +342,7 @@ def _stage_gold_pdf_under_upload_root(pdf_path: Path, *, session_hash: str) -> P
 def seed_gold_case_workspace(
     gold_case_dir: Path,
     session_hash: str,
+    settings: "Any | None" = None,
 ) -> tuple[Path, str, str]:
     """
     Copy gold case PDF + build redaction prompt into the session workspace.
@@ -338,6 +368,7 @@ def seed_gold_case_workspace(
         pdf_path,
         instructions,
         workspace_dir=workspace,
+        settings=settings,
     )
     return workspace, file_name, prompt
 
@@ -368,6 +399,9 @@ def write_run_artifacts(
             "error": turn.error,
             "provider": os.environ.get("AGENT_DEFAULT_PROVIDER"),
             "model": os.environ.get("AGENT_DEFAULT_MODEL"),
+            "llm_input_tokens": turn.llm_input_tokens,
+            "llm_output_tokens": turn.llm_output_tokens,
+            "final_output": turn.final_output,
         }
         (run_dir / "turn_meta.json").write_text(
             json.dumps(meta, indent=2), encoding="utf-8"
@@ -569,8 +603,15 @@ def run_regression(
     model: str | None = None,
     timeout_s: float = 3600.0,
     min_gold_f1: float | None = None,
+    ocr_method: str | None = None,
+    pii_method: str | None = None,
 ) -> tuple[GateSummary, Path]:
-    """Full regression pipeline; returns gate summary and output directory."""
+    """Full regression pipeline; returns gate summary and output directory.
+
+    ``ocr_method`` / ``pii_method`` override the agent-side task prompt defaults
+    (e.g. from benchmark CLI flags); ``AGENT_PIN_OCR_METHOD`` / ``AGENT_PIN_PII_METHOD``
+    additionally hard-pin the values used by remote ``/doc_redact`` calls.
+    """
     repo_root, _, eval_dir = _ensure_agent_imports()
     gold_case_dir = gold_case_dir.resolve()
     case_id = gold_case_dir.name
@@ -584,7 +625,18 @@ def run_regression(
     workspace_for_search = repo_root / "workspace"
 
     if not gates_only:
-        workspace, _pdf_name, prompt = seed_gold_case_workspace(gold_case_dir, session)
+        settings = None
+        if ocr_method or pii_method:
+            from redaction_prompt import RedactionTaskSettings
+
+            defaults = RedactionTaskSettings()
+            settings = RedactionTaskSettings(
+                ocr_method=(ocr_method or defaults.ocr_method),
+                pii_method=(pii_method or defaults.pii_method),
+            )
+        workspace, _pdf_name, prompt = seed_gold_case_workspace(
+            gold_case_dir, session, settings=settings
+        )
         workspace_for_search = workspace
         orchestrators: list[str]
         if orchestrator == "both":

@@ -26,6 +26,12 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "model_name",
     "agent_orchestrator",
     "agent_model_name",
+    "agent_llm_input_tokens",
+    "agent_llm_output_tokens",
+    "vlm_total_input_tokens",
+    "vlm_total_output_tokens",
+    "llm_total_input_tokens",
+    "llm_total_output_tokens",
     "ocr_method",
     "pii_method",
     "pii_llm_model",
@@ -39,6 +45,7 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "run_source",
     "benchmark_suite_id",
     "git_commit",
+    "app_version",
     "run_timestamp_utc",
     "summary_appended_at_utc",
     "workflow_incomplete",
@@ -95,6 +102,72 @@ def agent_eval_run_summary_csv_enabled() -> bool:
     return agent_eval_deepeval_tracing_enabled()
 
 
+USAGE_TOKEN_FIELDS: tuple[str, ...] = (
+    "vlm_total_input_tokens",
+    "vlm_total_output_tokens",
+    "llm_total_input_tokens",
+    "llm_total_output_tokens",
+)
+
+
+def _usage_log_candidates() -> list[Path]:
+    """Candidate usage-log CSV paths (tools.config first, then common fallbacks)."""
+    candidates: list[Path] = []
+    try:
+        from tools.config import USAGE_LOG_FILE_NAME, USAGE_LOGS_FOLDER
+
+        candidates.append(Path(str(USAGE_LOGS_FOLDER)) / str(USAGE_LOG_FILE_NAME))
+    except Exception:
+        pass
+    repo_root, _, _ = _ensure_agent_imports()
+    candidates.append(repo_root / "usage" / "usage_log.csv")
+    candidates.append(repo_root / "output" / "usage" / "usage_log.csv")
+    candidates.append(repo_root / "output" / "usage_log.csv")
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for p in candidates:
+        rp = p.resolve()
+        if rp not in seen:
+            seen.add(rp)
+            unique.append(rp)
+    return unique
+
+
+def latest_usage_tokens_for_doc(pdf_name: str) -> dict[str, Any]:
+    """Latest usage-log token totals for a redact run of *pdf_name*.
+
+    Mirrors the main app's ``usage_log.csv`` VLM/LLM token columns into the
+    benchmark summary. Returns a dict with any of :data:`USAGE_TOKEN_FIELDS`.
+    """
+    name = (pdf_name or "").strip()
+    if not name:
+        return {}
+    for log_path in _usage_log_candidates():
+        if not log_path.is_file():
+            continue
+        try:
+            with log_path.open(encoding="utf-8-sig", newline="") as fh:
+                rows = list(csv.DictReader(fh))
+        except (OSError, csv.Error):
+            continue
+        for row in reversed(rows):
+            doc = str(row.get("doc_full_file_name_textbox") or "")
+            task = str(row.get("task") or "")
+            if doc == name or doc.endswith(name) or name.endswith(doc):
+                if "redact" not in task.casefold():
+                    continue
+                out: dict[str, Any] = {}
+                for field in USAGE_TOKEN_FIELDS:
+                    raw = str(row.get(field) or "").strip()
+                    if raw:
+                        try:
+                            out[field] = int(float(raw))
+                        except ValueError:
+                            out[field] = raw
+                return out
+    return {}
+
+
 def default_summary_csv_path() -> Path:
     custom = (os.environ.get("AGENT_EVAL_RUN_SUMMARY_CSV_PATH") or "").strip()
     _, _, eval_dir = _ensure_agent_imports()
@@ -117,6 +190,36 @@ def _benchmark_csv_metadata() -> dict[str, str]:
         "benchmark_suite_id": (os.environ.get("BENCHMARK_SUITE_ID") or "").strip(),
         "git_commit": (os.environ.get("BENCHMARK_GIT_COMMIT") or "").strip(),
     }
+
+
+def app_version_from_pyproject() -> str:
+    """App version from the base repo ``pyproject.toml`` (``[project] version``)."""
+    try:
+        repo_root, _, _ = _ensure_agent_imports()
+        pyproject = repo_root / "pyproject.toml"
+        if not pyproject.is_file():
+            return ""
+        text = pyproject.read_text(encoding="utf-8")
+        try:
+            import tomllib
+
+            data = tomllib.loads(text)
+            version = (data.get("project") or {}).get("version")
+            return str(version).strip() if version else ""
+        except ImportError:
+            # Python 3.10 has no tomllib; parse the [project] version line.
+            in_project = False
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("["):
+                    in_project = stripped == "[project]"
+                    continue
+                if in_project and stripped.startswith("version"):
+                    _, _, val = stripped.partition("=")
+                    return val.strip().strip('"').strip("'")
+            return ""
+    except Exception:
+        return ""
 
 
 def _run_timestamp_from_dir(run_dir: Path) -> str:
@@ -435,14 +538,42 @@ def _list_run_files(run_dir: Path) -> tuple[str, str]:
     return ", ".join(primary), " ".join(intermediate)
 
 
+def _migrate_csv_header(csv_path: Path, columns: list[str]) -> None:
+    """Rewrite the header to *columns* when the file predates added columns.
+
+    Older rows are mapped by their original header names, so column alignment
+    stays correct for ``csv.DictReader`` consumers (e.g. the suite summary CSV).
+    """
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        old_header = next(reader, None)
+        old_rows = list(reader)
+    if old_header is None or old_header == columns:
+        return
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(columns)
+        for old in old_rows:
+            # Rows already written with the new column set map positionally by
+            # the new header; older rows map by the header they were written with.
+            if len(old) == len(columns):
+                record = dict(zip(columns, old))
+            else:
+                record = dict(zip(old_header, old))
+            writer.writerow([record.get(c, "") for c in columns])
+
+
 def _append_row(csv_path: Path, row: dict[str, Any]) -> None:
     csv_path.parent.mkdir(parents=True, exist_ok=True)
+    columns = list(SUMMARY_CSV_COLUMNS)
+    if csv_path.is_file() and csv_path.stat().st_size > 0:
+        _migrate_csv_header(csv_path, columns)
     write_header = not csv_path.is_file() or csv_path.stat().st_size == 0
     with csv_path.open("a", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(SUMMARY_CSV_COLUMNS))
+        writer = csv.DictWriter(handle, fieldnames=columns)
         if write_header:
             writer.writeheader()
-        writer.writerow({k: row.get(k, "") for k in SUMMARY_CSV_COLUMNS})
+        writer.writerow({k: row.get(k, "") for k in columns})
 
 
 def _run_source_from_rebuild_run(summary: dict[str, Any], run_dir: Path) -> str:
@@ -487,11 +618,18 @@ def append_eval_run_summary_row(
         "task_instructions_preview": (task_instructions or "")[:500],
         "orchestrator": (os.environ.get("AGENT_ORCHESTRATOR") or "").strip(),
         "model_name": _model_label(),
+        "agent_llm_input_tokens": summary.get("agent_llm_input_tokens", ""),
+        "agent_llm_output_tokens": summary.get("agent_llm_output_tokens", ""),
+        "vlm_total_input_tokens": summary.get("vlm_total_input_tokens", ""),
+        "vlm_total_output_tokens": summary.get("vlm_total_output_tokens", ""),
+        "llm_total_input_tokens": summary.get("llm_total_input_tokens", ""),
+        "llm_total_output_tokens": summary.get("llm_total_output_tokens", ""),
         "gold_case_path": summary.get("gold_case") or summary.get("fixture") or "",
         "eval_turn_kind": summary.get("eval_turn_kind") or "",
         "follow_up_steer_count": summary.get("follow_up_steer_count", ""),
         "run_source": run_source,
         **_benchmark_csv_metadata(),
+        "app_version": app_version_from_pyproject(),
         "run_timestamp_utc": _run_timestamp_from_dir(run_dir),
         "summary_appended_at_utc": _utc_now_iso(),
         "workflow_incomplete": summary.get("workflow_incomplete", ""),
@@ -550,6 +688,7 @@ def append_regression_run_row(
     gold_case_dir: Path,
     orchestrator: str,
     run_source: str = "regression",
+    deepeval_metrics: list[dict[str, Any]] | None = None,
 ) -> Path | None:
     """Append one row after ``run_agent_regression`` (deterministic gates)."""
     if not agent_eval_run_summary_csv_enabled():
@@ -578,6 +717,18 @@ def append_regression_run_row(
             "skipped": True,
         },
     ]
+    if deepeval_metrics:
+        by_name = {m.get("name"): m for m in metrics}
+        for m in deepeval_metrics:
+            if isinstance(m, dict) and m.get("name") in (
+                "tool_correctness",
+                "task_completion",
+            ):
+                by_name[m["name"]] = m
+        metrics = [
+            by_name[name]
+            for name in ("policy_strict", "tool_correctness", "task_completion")
+        ]
     overall = gates.exit_code == 0 and bool(pass_strict)
     summary = {
         "document_name": gold_case_dir.name,
@@ -592,6 +743,21 @@ def append_regression_run_row(
     task = ""
     if instructions_path.is_file():
         task = instructions_path.read_text(encoding="utf-8")[:500]
+
+    # Agent orchestrator token usage, persisted by write_run_artifacts.
+    turn_meta_path = run_dir / "turn_meta.json"
+    if turn_meta_path.is_file():
+        try:
+            turn_meta = json.loads(turn_meta_path.read_text(encoding="utf-8"))
+            if isinstance(turn_meta, dict):
+                summary.setdefault(
+                    "agent_llm_input_tokens", turn_meta.get("llm_input_tokens", "")
+                )
+                summary.setdefault(
+                    "agent_llm_output_tokens", turn_meta.get("llm_output_tokens", "")
+                )
+        except (OSError, json.JSONDecodeError):
+            pass
 
     prev_orch = os.environ.get("AGENT_ORCHESTRATOR")
     os.environ["AGENT_ORCHESTRATOR"] = orchestrator
