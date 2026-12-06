@@ -56,8 +56,23 @@ def test_is_agentic_gold_case_suffix(tmp_path):
     assert AGENTIC_CASE_SUFFIX == "_agentic"
 
 
-def test_agentic_case_runs_agent_not_main():
-    cases = discover_benchmark_gold_cases(_GOLD)
+def _make_gold_case(root: Path, name: str, *, settings: bool = False) -> Path:
+    """Synthetic gold case — gold PDFs are gitignored, so build cases in tmp."""
+    case_dir = root / name
+    case_dir.mkdir(parents=True)
+    (case_dir / "input.pdf").write_bytes(b"%PDF-1.4 synthetic test fixture")
+    (case_dir / "ideal_review_file.csv").write_text(
+        "page,text\n1,Alice Example\n", encoding="utf-8"
+    )
+    (case_dir / "instructions.txt").write_text("Redact all names.", encoding="utf-8")
+    if settings:
+        (case_dir / "app_eval_settings.json").write_text("{}", encoding="utf-8")
+    return case_dir
+
+
+def test_agentic_case_runs_agent_not_main(tmp_path):
+    _make_gold_case(tmp_path, "case_a_agentic")
+    cases = discover_benchmark_gold_cases(tmp_path)
     agentic = [c for c in cases if is_agentic_gold_case(c)]
     assert agentic, "expected at least one *_agentic benchmark case"
     for case_dir in agentic:
@@ -68,8 +83,9 @@ def test_agentic_case_runs_agent_not_main():
         assert row.main_surface_ready is False
 
 
-def test_non_agentic_case_runs_main_not_agent():
-    cases = discover_benchmark_gold_cases(_GOLD)
+def test_non_agentic_case_runs_main_not_agent(tmp_path):
+    _make_gold_case(tmp_path, "case_b", settings=True)
+    cases = discover_benchmark_gold_cases(tmp_path)
     plain = [c for c in cases if not is_agentic_gold_case(c)]
     assert plain, "expected at least one non-agentic benchmark case"
     ready = [c for c in plain if case_readiness(c).main_surface_ready]
