@@ -10,11 +10,19 @@ from typing import Any
 from gold_match import iter_gold_case_dirs
 from run_agent_regression import _ensure_agent_imports, resolve_gold_case_pdf
 
+AGENTIC_CASE_SUFFIX = "_agentic"
+
+
+def is_agentic_gold_case(case_dir: Path) -> bool:
+    """Agent/harness benchmark legs only run on ``*_agentic`` gold folders."""
+    return case_dir.name.endswith(AGENTIC_CASE_SUFFIX)
+
 
 @dataclass
 class CaseReadiness:
     case_id: str
     case_dir: str
+    agentic_case: bool
     benchmark_eligible: bool
     has_ideal_review: bool
     has_ocr_words: bool
@@ -43,8 +51,14 @@ def _case_id(case_dir: Path) -> str:
 
 
 def case_readiness(case_dir: Path) -> CaseReadiness:
-    """Report artifacts present for agent vs main benchmark legs."""
+    """
+    Report artifacts present for agent vs main benchmark legs.
+
+    Surfaces partition the gold set by folder suffix: agent/harness run only on
+    ``*_agentic`` cases, main runs the rest.
+    """
     case_dir = case_dir.resolve()
+    agentic = is_agentic_gold_case(case_dir)
     notes: list[str] = []
     has_ideal = (case_dir / "ideal_review_file.csv").is_file()
     has_ocr = (case_dir / "ocr_results_with_words.csv").is_file()
@@ -65,19 +79,26 @@ def case_readiness(case_dir: Path) -> CaseReadiness:
     if not has_must:
         notes.append("missing must_redact.txt (policy gate may be weak)")
 
-    agent_ready = has_ideal and pdf_ok and (case_dir / "instructions.txt").is_file()
+    agent_ready = (
+        has_ideal and pdf_ok and (case_dir / "instructions.txt").is_file() and agentic
+    )
     if not (case_dir / "instructions.txt").is_file():
         notes.append("missing instructions.txt (agent leg)")
+    if not agentic:
+        notes.append("not an *_agentic case — agent/harness surfaces skip it")
 
-    main_ready = has_settings and has_ideal and pdf_ok
+    main_ready = has_settings and has_ideal and pdf_ok and not agentic
     if not has_settings:
         notes.append("missing app_eval_settings.json (main-app leg skipped)")
+    if agentic:
+        notes.append("*_agentic case — main surface skips it")
 
     eligible = has_ideal and pdf_ok
 
     return CaseReadiness(
         case_id=_case_id(case_dir),
         case_dir=str(case_dir),
+        agentic_case=agentic,
         benchmark_eligible=eligible,
         has_ideal_review=has_ideal,
         has_ocr_words=has_ocr,

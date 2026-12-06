@@ -45,6 +45,7 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "run_source",
     "benchmark_suite_id",
     "git_commit",
+    "app_version",
     "run_timestamp_utc",
     "summary_appended_at_utc",
     "workflow_incomplete",
@@ -189,6 +190,36 @@ def _benchmark_csv_metadata() -> dict[str, str]:
         "benchmark_suite_id": (os.environ.get("BENCHMARK_SUITE_ID") or "").strip(),
         "git_commit": (os.environ.get("BENCHMARK_GIT_COMMIT") or "").strip(),
     }
+
+
+def app_version_from_pyproject() -> str:
+    """App version from the base repo ``pyproject.toml`` (``[project] version``)."""
+    try:
+        repo_root, _, _ = _ensure_agent_imports()
+        pyproject = repo_root / "pyproject.toml"
+        if not pyproject.is_file():
+            return ""
+        text = pyproject.read_text(encoding="utf-8")
+        try:
+            import tomllib
+
+            data = tomllib.loads(text)
+            version = (data.get("project") or {}).get("version")
+            return str(version).strip() if version else ""
+        except ImportError:
+            # Python 3.10 has no tomllib; parse the [project] version line.
+            in_project = False
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("["):
+                    in_project = stripped == "[project]"
+                    continue
+                if in_project and stripped.startswith("version"):
+                    _, _, val = stripped.partition("=")
+                    return val.strip().strip('"').strip("'")
+            return ""
+    except Exception:
+        return ""
 
 
 def _run_timestamp_from_dir(run_dir: Path) -> str:
@@ -507,14 +538,42 @@ def _list_run_files(run_dir: Path) -> tuple[str, str]:
     return ", ".join(primary), " ".join(intermediate)
 
 
+def _migrate_csv_header(csv_path: Path, columns: list[str]) -> None:
+    """Rewrite the header to *columns* when the file predates added columns.
+
+    Older rows are mapped by their original header names, so column alignment
+    stays correct for ``csv.DictReader`` consumers (e.g. the suite summary CSV).
+    """
+    with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle)
+        old_header = next(reader, None)
+        old_rows = list(reader)
+    if old_header is None or old_header == columns:
+        return
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(columns)
+        for old in old_rows:
+            # Rows already written with the new column set map positionally by
+            # the new header; older rows map by the header they were written with.
+            if len(old) == len(columns):
+                record = dict(zip(columns, old))
+            else:
+                record = dict(zip(old_header, old))
+            writer.writerow([record.get(c, "") for c in columns])
+
+
 def _append_row(csv_path: Path, row: dict[str, Any]) -> None:
     csv_path.parent.mkdir(parents=True, exist_ok=True)
+    columns = list(SUMMARY_CSV_COLUMNS)
+    if csv_path.is_file() and csv_path.stat().st_size > 0:
+        _migrate_csv_header(csv_path, columns)
     write_header = not csv_path.is_file() or csv_path.stat().st_size == 0
     with csv_path.open("a", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(SUMMARY_CSV_COLUMNS))
+        writer = csv.DictWriter(handle, fieldnames=columns)
         if write_header:
             writer.writeheader()
-        writer.writerow({k: row.get(k, "") for k in SUMMARY_CSV_COLUMNS})
+        writer.writerow({k: row.get(k, "") for k in columns})
 
 
 def _run_source_from_rebuild_run(summary: dict[str, Any], run_dir: Path) -> str:
@@ -570,6 +629,7 @@ def append_eval_run_summary_row(
         "follow_up_steer_count": summary.get("follow_up_steer_count", ""),
         "run_source": run_source,
         **_benchmark_csv_metadata(),
+        "app_version": app_version_from_pyproject(),
         "run_timestamp_utc": _run_timestamp_from_dir(run_dir),
         "summary_appended_at_utc": _utc_now_iso(),
         "workflow_incomplete": summary.get("workflow_incomplete", ""),
@@ -628,6 +688,7 @@ def append_regression_run_row(
     gold_case_dir: Path,
     orchestrator: str,
     run_source: str = "regression",
+    deepeval_metrics: list[dict[str, Any]] | None = None,
 ) -> Path | None:
     """Append one row after ``run_agent_regression`` (deterministic gates)."""
     if not agent_eval_run_summary_csv_enabled():
@@ -656,6 +717,18 @@ def append_regression_run_row(
             "skipped": True,
         },
     ]
+    if deepeval_metrics:
+        by_name = {m.get("name"): m for m in metrics}
+        for m in deepeval_metrics:
+            if isinstance(m, dict) and m.get("name") in (
+                "tool_correctness",
+                "task_completion",
+            ):
+                by_name[m["name"]] = m
+        metrics = [
+            by_name[name]
+            for name in ("policy_strict", "tool_correctness", "task_completion")
+        ]
     overall = gates.exit_code == 0 and bool(pass_strict)
     summary = {
         "document_name": gold_case_dir.name,

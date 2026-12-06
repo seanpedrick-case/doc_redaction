@@ -130,6 +130,7 @@ class TurnResult:
     elapsed_s: float = 0.0
     llm_input_tokens: int = 0
     llm_output_tokens: int = 0
+    final_output: str = ""
 
 
 @dataclass
@@ -293,6 +294,14 @@ def run_agent_turn(
                 result.llm_output_tokens = usage.llm_output_tokens
             except Exception:
                 pass
+            try:
+                from pi_session_usage import last_assistant_text_from_messages
+
+                result.final_output = last_assistant_text_from_messages(
+                    runtime.get_messages()
+                )
+            except Exception:
+                pass
     finally:
         try:
             runtime.close()
@@ -392,6 +401,7 @@ def write_run_artifacts(
             "model": os.environ.get("AGENT_DEFAULT_MODEL"),
             "llm_input_tokens": turn.llm_input_tokens,
             "llm_output_tokens": turn.llm_output_tokens,
+            "final_output": turn.final_output,
         }
         (run_dir / "turn_meta.json").write_text(
             json.dumps(meta, indent=2), encoding="utf-8"

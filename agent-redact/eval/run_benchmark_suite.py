@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run standardized benchmark: gold cases on LangGraph agent, main app, and/or AgentCore harness."""
+"""Run standardized benchmark: gold cases on LangGraph agent, main app, and/or AgentCore harness.
+
+Surfaces partition the gold set by folder suffix: agent/harness run only on
+``*_agentic`` cases; main runs all other eligible cases.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
 from benchmark_cases import (  # noqa: E402
+    CaseReadiness,
     audit_benchmark_gold_cases,
     case_readiness,
     default_gold_root,
@@ -815,6 +820,10 @@ def _run_agent_surface(
             message="; ".join(gates.messages) if gates.messages else "ok",
         )
 
+    deepeval_metrics = _score_agent_deepeval_metrics(
+        case_dir=case_dir, out_dir=Path(out_dir), gates=gates
+    )
+
     try:
         from eval_run_summary_csv import append_regression_run_row
 
@@ -824,6 +833,7 @@ def _run_agent_surface(
             gold_case_dir=case_dir,
             orchestrator=orchestrator,
             run_source="benchmark_agent",
+            deepeval_metrics=deepeval_metrics,
         )
     except ImportError:
         pass
@@ -837,11 +847,124 @@ def _run_agent_surface(
             "gold_case": str(case_dir.resolve()),
             "workflow_incomplete": False,
             "overall_pass": gates.exit_code == 0 and bool(pass_strict),
-            "metrics": [],
+            "metrics": deepeval_metrics or [],
         }
         summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     return record
+
+
+def _score_agent_deepeval_metrics(
+    *,
+    case_dir: Path,
+    out_dir: Path,
+    gates: Any,
+) -> list[dict[str, Any]] | None:
+    """Run DeepEval judge metrics for a benchmark agent run when tracing is enabled.
+
+    Host benchmark runs never go through the Gradio post-turn eval, so without this
+    tool_correctness / task_completion would always read as skipped.
+    """
+
+    def _status(reason: str) -> None:
+        try:
+            (out_dir / "deepeval_status.json").write_text(
+                json.dumps(
+                    {
+                        "enabled": False,
+                        "reason": reason,
+                        "AGENT_EVAL_DEEPEVAL_TRACING": os.environ.get(
+                            "AGENT_EVAL_DEEPEVAL_TRACING"
+                        ),
+                        "OPENAI_BASE_URL": os.environ.get("OPENAI_BASE_URL"),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    try:
+        from arize_monitoring import agent_eval_deepeval_tracing_enabled
+    except ImportError:
+        try:
+            from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+        except ImportError:
+            print(
+                "[benchmark] deepeval scoring skipped: arize_monitoring not importable",
+                flush=True,
+            )
+            _status("arize_monitoring not importable")
+            return None
+    if not agent_eval_deepeval_tracing_enabled():
+        # Something in the agent-turn path can reset the process env back to the
+        # app_config.env value after the suite-level agent.env apply; for agentic
+        # surfaces the agent.env file is authoritative, so honor it directly.
+        from dotenv import dotenv_values
+
+        agent_env_value = (
+            str(
+                (dotenv_values(_repo_root() / "config" / "agent.env") or {}).get(
+                    "AGENT_EVAL_DEEPEVAL_TRACING"
+                )
+                or ""
+            )
+            .strip()
+            .lower()
+        )
+        if agent_env_value in {"1", "true", "yes", "on"}:
+            os.environ["AGENT_EVAL_DEEPEVAL_TRACING"] = "1"
+        else:
+            reason = f"AGENT_EVAL_DEEPEVAL_TRACING={os.environ.get('AGENT_EVAL_DEEPEVAL_TRACING')!r}"
+            print(f"[benchmark] deepeval scoring skipped: {reason}", flush=True)
+            _status(reason)
+            return None
+    try:
+        from post_run_eval import score_post_run_metrics
+
+        instructions_path = case_dir / "instructions.txt"
+        task = ""
+        if instructions_path.is_file():
+            task = instructions_path.read_text(encoding="utf-8")[:2000]
+        tool_args: dict[str, Any] = {}
+        tool_args_path = out_dir / "tool_args.json"
+        if tool_args_path.is_file():
+            loaded = json.loads(tool_args_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                tool_args = loaded
+        final_output = ""
+        turn_meta_path = out_dir / "turn_meta.json"
+        if turn_meta_path.is_file():
+            meta = json.loads(turn_meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                final_output = str(meta.get("final_output") or "")
+        metrics = score_post_run_metrics(
+            run_dir=out_dir,
+            gold_case_dir=case_dir,
+            task_instructions=task,
+            tool_args=tool_args,
+            assistant_output=final_output,
+            gate_summary=gates,
+        )
+    except Exception as exc:
+        print(f"[benchmark] deepeval scoring failed: {exc}", flush=True)
+        _status(f"scoring failed: {exc}")
+        return None
+    try:
+        (out_dir / "deepeval_status.json").write_text(
+            json.dumps(
+                {
+                    "enabled": True,
+                    "metrics": [m.get("name") for m in (metrics or [])],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except (OSError, TypeError):
+        pass
+    return metrics
 
 
 def _run_harness_surface(
@@ -1050,6 +1173,7 @@ _SUITE_SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "max",
     "true_count",
     "true_ratio",
+    "app_version",
 )
 
 
@@ -1239,14 +1363,76 @@ def write_suite_summary_csv(
     rows = _suite_summary_rows(summary_csv, suite_id)
     if envelope is not None:
         rows.extend(_suite_timing_rows(envelope))
+    try:
+        from eval_run_summary_csv import app_version_from_pyproject
+
+        app_version = app_version_from_pyproject()
+    except Exception:
+        app_version = ""
     dest = outputs_dir / f"{suite_id}_summary.csv"
     with dest.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=_SUITE_SUMMARY_CSV_COLUMNS)
         writer.writeheader()
         for row in rows:
+            row.setdefault("app_version", app_version)
             writer.writerow({k: row.get(k, "") for k in _SUITE_SUMMARY_CSV_COLUMNS})
     print(f"Wrote suite summary CSV: {dest} ({len(rows)} metric rows)")
     return dest
+
+
+def _surface_applies(readiness: CaseReadiness, surface: SurfaceChoice) -> bool:
+    if surface == "agent":
+        return readiness.agent_surface_ready
+    if surface == "harness":
+        return readiness.harness_surface_ready
+    return readiness.main_surface_ready
+
+
+def _surface_outcome_text(rec: dict[str, Any]) -> str:
+    if rec.get("skipped"):
+        msg = str(rec.get("message") or "").strip()
+        return f"skipped — {msg}" if msg else "skipped"
+    return f"exit={rec.get('exit_code')}, qa_pass={rec.get('qa_pass')}"
+
+
+def _apply_agent_env_for_agentic_surfaces(surfaces: set[SurfaceChoice]) -> None:
+    """
+    When an agentic surface (agent/harness) is selected, let ``config/agent.env``
+    win over values that earlier config files (e.g. ``app_config.env``) already
+    populated into the process env — e.g. the DeepEval switches. Real shell/compose
+    env (snapshot in ``_PRISTINE_ENV`` before any config import) still wins.
+    """
+    if not ({"agent", "harness"} & set(surfaces)):
+        return
+    if (_PRISTINE_ENV.get("APP_TYPE") or "").strip().lower() in ("agent", "pi"):
+        return  # already agent-type from the start
+    agent_env = _repo_root() / "config" / "agent.env"
+    if not agent_env.is_file():
+        return
+    from dotenv import dotenv_values
+
+    # Eval switches are always taken from agent.env for agentic surfaces: in
+    # child processes tools.config may already have loaded app_config.env (which
+    # sets AGENT_EVAL_DEEPEVAL_TRACING=0) before this module's _PRISTINE_ENV
+    # snapshot, so a pristine-based skip would silently disable DeepEval.
+    always_apply = {
+        k for k in ("AGENT_EVAL_DEEPEVAL_TRACING", "APP_EVAL_DEEPEVAL_METRICS") if k
+    }
+    applied = 0
+    for key, value in dotenv_values(agent_env).items():
+        if not key or value is None:
+            continue
+        if key in _PRISTINE_ENV and key not in always_apply:
+            continue
+        os.environ[key] = str(value)
+        applied += 1
+    if applied:
+        os.environ.setdefault("APP_TYPE", "agent")
+        print(
+            f"Agentic surface selected: applied config/agent.env over config-file "
+            f"defaults ({applied} vars; real env still wins)",
+            flush=True,
+        )
 
 
 def run_benchmark_suite(
@@ -1263,6 +1449,7 @@ def run_benchmark_suite(
     case_filter: str | None,
     stack_overrides: BenchmarkStackOverrides | None = None,
 ) -> tuple[dict[str, Any], int]:
+    _apply_agent_env_for_agentic_surfaces(surfaces)
     git_commit = _git_commit_short()
     suite_id = suite_id or _new_suite_id()
     _set_benchmark_csv_env(suite_id, git_commit)
@@ -1287,9 +1474,35 @@ def run_benchmark_suite(
                 f"No benchmark case named {case_filter!r} under {gold_root}"
             )
 
+    # Surface partition: drop cases no selected surface applies to (e.g. the
+    # agent leg only runs on *_agentic cases) so the console never walks cases
+    # that would only be skipped.
+    cases = [
+        c
+        for c in cases
+        if any(_surface_applies(case_readiness(c), s) for s in surfaces)
+    ]
+    print(
+        f"[{suite_id}] {len(cases)} case(s) selected for surfaces {sorted(surfaces)}",
+        flush=True,
+    )
+    if case_filter and not cases:
+        print(
+            f"[{suite_id}] case {case_filter!r} has no selected surface "
+            f"({sorted(surfaces)}) — nothing to run",
+            flush=True,
+        )
+
+    try:
+        from eval_run_summary_csv import app_version_from_pyproject
+
+        app_version = app_version_from_pyproject()
+    except Exception:
+        app_version = ""
     envelope: dict[str, Any] = {
         "benchmark_suite_id": suite_id,
         "git_commit": git_commit,
+        "app_version": app_version,
         "gold_root": str(gold_root.resolve()),
         "surfaces": sorted(surfaces),
         "orchestrator": orchestrator,
@@ -1317,14 +1530,20 @@ def run_benchmark_suite(
     any_qa_fail = False
     suite_start = time.perf_counter()
     for case_idx, case_dir in enumerate(cases, 1):
+        readiness = case_readiness(case_dir)
         case_report: dict[str, Any] = {
-            "case_id": case_readiness(case_dir).case_id,
+            "case_id": readiness.case_id,
             "case_dir": str(case_dir),
             "surfaces": {},
         }
+        applicable = [
+            s
+            for s in ("agent", "main", "harness")
+            if s in surfaces and _surface_applies(readiness, s)
+        ]
         print(
             f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} "
-            f"— starting surfaces {sorted(surfaces)}",
+            f"— running surfaces {applicable}",
             flush=True,
         )
         if "agent" in surfaces:
@@ -1346,8 +1565,8 @@ def run_benchmark_suite(
             )
             print(
                 f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} "
-                f"agent done in {agent_rec['duration_s']}s "
-                f"(exit={agent_rec.get('exit_code')}, qa_pass={agent_rec.get('qa_pass')})",
+                f"agent {'skipped' if agent_rec.get('skipped') else 'done'} "
+                f"in {agent_rec['duration_s']}s ({_surface_outcome_text(agent_rec)})",
                 flush=True,
             )
 
@@ -1361,8 +1580,8 @@ def run_benchmark_suite(
             )
             print(
                 f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} "
-                f"main done in {main_rec['duration_s']}s "
-                f"(exit={main_rec.get('exit_code')}, qa_pass={main_rec.get('qa_pass')})",
+                f"main {'skipped' if main_rec.get('skipped') else 'done'} "
+                f"in {main_rec['duration_s']}s ({_surface_outcome_text(main_rec)})",
                 flush=True,
             )
 
@@ -1378,8 +1597,8 @@ def run_benchmark_suite(
             )
             print(
                 f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} "
-                f"harness done in {harness_rec['duration_s']}s "
-                f"(exit={harness_rec.get('exit_code')}, qa_pass={harness_rec.get('qa_pass')})",
+                f"harness {'skipped' if harness_rec.get('skipped') else 'done'} "
+                f"in {harness_rec['duration_s']}s ({_surface_outcome_text(harness_rec)})",
                 flush=True,
             )
 
@@ -1420,15 +1639,15 @@ def _write_gold_audit(gold_root: Path, dest: Path) -> int:
         "",
         f"Gold root: `{gold_root.resolve()}`",
         "",
-        "| case_id | benchmark_eligible | agent | harness | main | notes |",
-        "|---------|-------------------|-------|---------|------|-------|",
+        "| case_id | agentic | benchmark_eligible | agent | harness | main | notes |",
+        "|---------|---------|-------------------|-------|---------|------|-------|",
     ]
     for row in reports:
         notes = "; ".join(row.notes[:3])
         if len(row.notes) > 3:
             notes += f" (+{len(row.notes) - 3} more)"
         lines.append(
-            f"| {row.case_id} | {row.benchmark_eligible} | "
+            f"| {row.case_id} | {row.agentic_case} | {row.benchmark_eligible} | "
             f"{row.agent_surface_ready} | {row.harness_surface_ready} | "
             f"{row.main_surface_ready} | {notes} |"
         )
@@ -1471,7 +1690,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--surfaces",
         default="agent,main",
-        help="Comma-separated: agent (LangGraph/Pi), harness (AgentCore), main (default: agent,main).",
+        help="Comma-separated: agent (LangGraph/Pi, *_agentic cases only), "
+        "harness (AgentCore, *_agentic cases only), main (all other cases) "
+        "(default: agent,main).",
     )
     p.add_argument(
         "--orchestrator",
@@ -1602,7 +1823,8 @@ def main(argv: list[str] | None = None) -> int:
         for case_dir in discover_benchmark_gold_cases(gold_root):
             r = case_readiness(case_dir)
             print(
-                f"{r.case_id}\tagent={r.agent_surface_ready}"
+                f"{r.case_id}\tagentic={r.agentic_case}"
+                f"\tagent={r.agent_surface_ready}"
                 f"\tharness={r.harness_surface_ready}\tmain={r.main_surface_ready}"
             )
         return 0

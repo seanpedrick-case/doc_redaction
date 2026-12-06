@@ -120,6 +120,11 @@ x-agent-env: &agent-env
   # AGENT_DEFAULT_OCR_METHOD: ${AGENT_DEFAULT_OCR_METHOD:-hybrid-paddle-inference-server}
   # AGENT_DEFAULT_PII_METHOD: ${AGENT_DEFAULT_PII_METHOD:-Local}
   AGENT_LLAMA_BASE_URL: ${AGENT_LLAMA_BASE_URL:-http://llama-inference:8080/v1}
+  # DeepEval judge (USE_OPENAI_MODEL) must reach the model server from inside the
+  # container: compose environment overrides env_file, so agent.env's
+  # OPENAI_BASE_URL=http://localhost:8006/v1 (host-only) is replaced here with the
+  # shared llama-inference alias, matching AGENT_LLAMA_BASE_URL.
+  OPENAI_BASE_URL: ${AGENT_LLAMA_BASE_URL:-http://llama-inference:8080/v1}
   AGENT_ORCHESTRATOR: ${AGENT_ORCHESTRATOR:-pi}
   AGENT_COMPACTION_ENABLED: ${AGENT_COMPACTION_ENABLED:-true}
   AGENTCORE_RUNTIME_URL: ${AGENTCORE_RUNTIME_URL:-}
@@ -842,6 +847,9 @@ services:
       - DEFAULT_LOCAL_OCR_MODEL=paddle
       - DEFAULT_PII_DETECTION_MODEL=Local
       - INFERENCE_SERVER_API_URL=http://llama-inference:8080
+      # DeepEval judge for main-app eval: point at the in-network model server,
+      # not app_config.env's host-only OPENAI_BASE_URL=localhost:8006.
+      - OPENAI_BASE_URL=http://llama-inference:8080/v1
       - DEFAULT_INFERENCE_SERVER_VLM_MODEL=""
       - DEFAULT_INFERENCE_SERVER_PII_MODEL=""
       - CUSTOM_VLM_BACKEND=inference_vlm

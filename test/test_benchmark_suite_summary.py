@@ -202,3 +202,51 @@ def test_write_suite_summary_csv_includes_timing_when_envelope_given(
         "task_duration_s",
         "suite_total_duration_s",
     }
+
+
+def test_append_row_migrates_stale_header(tmp_path):
+    """Appending to a CSV whose header predates added columns keeps alignment."""
+    import eval_run_summary_csv as ersc
+
+    csv_path = tmp_path / "eval_run_summary.csv"
+    old_columns = ["run_id", "run_source", "benchmark_suite_id", "overall_pass"]
+    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=old_columns)
+        writer.writeheader()
+        writer.writerow(
+            {
+                "run_id": "old1",
+                "run_source": "agent",
+                "benchmark_suite_id": "s9",
+                "overall_pass": "True",
+            }
+        )
+
+    ersc._append_row(
+        csv_path,
+        {
+            "run_id": "new1",
+            "run_source": "agent",
+            "benchmark_suite_id": "s9",
+            "overall_pass": "False",
+            "task_completion_pass": "True",
+            "task_completion_score": "1.0",
+        },
+    )
+
+    with csv_path.open(encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+
+    assert list(rows[0].keys()) == list(ersc.SUMMARY_CSV_COLUMNS)
+    assert rows[0]["benchmark_suite_id"] == "s9"  # old row still aligned
+    assert rows[0]["overall_pass"] == "True"
+    assert rows[1]["task_completion_pass"] == "True"
+    assert rows[1]["task_completion_score"] == "1.0"
+
+    # And the suite aggregation now finds the suite's metric rows.
+    metric_rows = _suite_summary_rows(csv_path, "s9")
+    by_metric = {r["metric"]: r for r in metric_rows}
+    assert by_metric["overall_pass"]["true_count"] == 1
+    assert by_metric["overall_pass"]["true_ratio"] == 0.5
+    assert by_metric["task_completion_pass"]["true_count"] == 1
+    assert by_metric["task_completion_score"]["mean"] == 1.0

@@ -433,7 +433,7 @@ See [`gold/README.md`](gold/README.md) (main app authoring).
 
 ### Standardized benchmark suite (agent + main app)
 
-One entrypoint runs **every blessed gold case** (directories with `ideal_review_file.csv` + resolvable input PDF) and appends rows to [`eval/outputs/eval_run_summary.csv`](outputs/eval_run_summary.csv). Suite JSON reports land beside the CSV as `eval/outputs/bench_<timestamp>_<gitsha>.json`.
+One entrypoint runs **every blessed gold case** (directories with `ideal_review_file.csv` + resolvable input PDF) and appends rows to [`eval/outputs/eval_run_summary.csv`](outputs/eval_run_summary.csv). Suite JSON reports land beside the CSV as `eval/outputs/bench_<timestamp>_<gitsha>.json`. Surfaces partition the gold set by folder suffix: **agent/harness run only on `*_agentic` cases, main runs all the others**, so `--surfaces agent,main` covers each case exactly once. Selecting an agentic surface also applies `config/agent.env` over the config-file defaults (real shell env still wins), so the DeepEval switches in `agent.env` take effect on host runs without setting `APP_TYPE=agent`.
 
 ```bash
 # Audit local gold readiness (no LLM)
@@ -465,9 +465,9 @@ python agent-redact/eval/run_benchmark_suite.py --case example_live --surfaces a
 
 | Leg | Requirement | CSV `run_source` |
 |-----|-------------|------------------|
-| Agent | `instructions.txt`, input PDF, ideal CSV; LangGraph/Pi stack | `benchmark_agent` |
+| Agent | `*_agentic` folder + `instructions.txt`, input PDF, ideal CSV; LangGraph/Pi stack | `benchmark_agent` |
 | Harness | same as agent; `AGENTCORE_HARNESS_ARN` + AWS creds (main app route) | `benchmark_harness` |
-| Main | above + `app_eval_settings.json` | `main_app` (via `cli_redact --app-eval`) |
+| Main | non-`_agentic` folder + input PDF, ideal CSV, `app_eval_settings.json` | `main_app` (via `cli_redact --app-eval`) |
 
 AgentCore harness leg (not LangGraph):
 
