@@ -34,8 +34,8 @@ short_description: OCR and redact PDF docs or images with VLMs
 """
 
 # Newest torch ZeroGPU accepts (CONFIG_ERROR if requirements pin anything else).
-HF_ZERO_GPU_TORCH = "2.15.0"
-HF_ZERO_GPU_TORCHVISION = "0.29.2"
+HF_ZERO_GPU_TORCH = "2.13.0"
+HF_ZERO_GPU_TORCHVISION = "0.28.0"
 
 _README_FRONT_MATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*\n", flags=re.DOTALL)
 # Do not match torchvision / torchaudio / torchcodec.
