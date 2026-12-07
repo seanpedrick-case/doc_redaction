@@ -17,6 +17,7 @@ from typing import Any
 from run_agent_regression import GateSummary, _ensure_agent_imports
 
 _RUN_DIR_STAMP = re.compile(r"^run_(\d{8})_(\d{6})$")
+_BENCH_DIR_STAMP = re.compile(r"^bench_\d{8}_\d{6}(?:_[0-9a-f]+)?$")
 
 SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "run_id",
@@ -294,21 +295,27 @@ def run_stack_from_dir(run_dir: Path) -> dict[str, str]:
     run_dir = run_dir.resolve()
     meta = _read_run_json(run_dir, "gradio_run_meta.json") or {}
     app_meta = _read_run_json(run_dir, "app_run_meta.json") or {}
+    turn_meta = _read_run_json(run_dir, "turn_meta.json") or {}
     summary = _read_run_json(run_dir, "eval_summary.json") or {}
     manifest = _read_run_json(run_dir, "manifest.json") or {}
 
+    # turn_meta.json records how THIS run actually executed (regression /
+    # benchmark); the gold manifest's orchestrator/model_name describe how the
+    # gold fixtures were produced, so they rank last.
     orchestrator = _first_non_empty_str(
         meta.get("orchestrator"),
+        turn_meta.get("orchestrator"),
         summary.get("orchestrator"),
-        manifest.get("orchestrator"),
         manifest.get("run_orchestrator"),
+        manifest.get("orchestrator"),
     )
     model_name = _first_non_empty_str(
         meta.get("model_name"),
+        turn_meta.get("model"),
         summary.get("model_name"),
-        manifest.get("model_name"),
         manifest.get("run_model_name"),
         manifest.get("agent_model"),
+        manifest.get("model_name"),
     )
     ocr_method = _first_non_empty_str(
         meta.get("ocr_method"),
@@ -793,32 +800,84 @@ def rebuild_eval_run_summary_csv(
         return 0
 
     summaries = sorted(root.rglob("eval_summary.json"), key=lambda p: p.stat().st_mtime)
-    for summary_path in summaries:
-        try:
-            data = json.loads(summary_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        meta_path = summary_path.parent / "gradio_run_meta.json"
-        task = ""
-        if meta_path.is_file():
+    prev_suite = os.environ.get("BENCHMARK_SUITE_ID")
+    prev_commit = os.environ.get("BENCHMARK_GIT_COMMIT")
+    try:
+        for summary_path in summaries:
             try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                task = str(meta.get("task_instructions_preview") or "")
+                data = json.loads(summary_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
-                pass
-        run_id = summary_path.parent.name
-        if summary_path.parent.name.startswith("gradio_"):
+                continue
+            if not isinstance(data, dict):
+                continue
+            meta_path = summary_path.parent / "gradio_run_meta.json"
+            task = ""
+            if meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    task = str(meta.get("task_instructions_preview") or "")
+                except (OSError, json.JSONDecodeError):
+                    pass
             run_id = summary_path.parent.name
-        append_eval_run_summary_row(
-            summary=data,
-            run_dir=summary_path.parent,
-            task_instructions=task,
-            run_id=run_id,
-            run_source=_run_source_from_rebuild_run(data, summary_path.parent),
-            csv_paths=[out],
-            skip_enabled_check=True,
-        )
-        count += 1
+            if summary_path.parent.name.startswith("gradio_"):
+                run_id = summary_path.parent.name
+            # Agent token usage lives in turn_meta.json (written by
+            # write_run_artifacts), not in eval_summary.json — merge it in like
+            # append_regression_run_row does.
+            turn_meta_path = summary_path.parent / "turn_meta.json"
+            if turn_meta_path.is_file():
+                try:
+                    turn_meta = json.loads(turn_meta_path.read_text(encoding="utf-8"))
+                    if isinstance(turn_meta, dict):
+                        data.setdefault(
+                            "agent_llm_input_tokens",
+                            turn_meta.get("llm_input_tokens", ""),
+                        )
+                        data.setdefault(
+                            "agent_llm_output_tokens",
+                            turn_meta.get("llm_output_tokens", ""),
+                        )
+                except (OSError, json.JSONDecodeError):
+                    pass
+            run_source = _run_source_from_rebuild_run(data, summary_path.parent)
+            # Suite-layout run dirs (runs/<bench_...>/<surface>/<case>/) carry
+            # their suite id + git sha in the path; restore both so rebuilt
+            # rows keep their benchmark_suite_id / git_commit / run_source.
+            parts = summary_path.parent.resolve().parts
+            suite_idx = next(
+                (i for i, part in enumerate(parts) if _BENCH_DIR_STAMP.match(part)),
+                None,
+            )
+            if suite_idx is not None and len(parts) > suite_idx + 2:
+                suite_id = parts[suite_idx]
+                surface = parts[suite_idx + 1]
+                os.environ["BENCHMARK_SUITE_ID"] = suite_id
+                os.environ["BENCHMARK_GIT_COMMIT"] = suite_id.rsplit("_", 1)[-1]
+                run_source = {
+                    "agent": "benchmark_agent",
+                    "harness": "benchmark_harness",
+                    "main": "main_app",
+                }.get(surface, run_source)
+            else:
+                os.environ.pop("BENCHMARK_SUITE_ID", None)
+                os.environ.pop("BENCHMARK_GIT_COMMIT", None)
+            append_eval_run_summary_row(
+                summary=data,
+                run_dir=summary_path.parent,
+                task_instructions=task,
+                run_id=run_id,
+                run_source=run_source,
+                csv_paths=[out],
+                skip_enabled_check=True,
+            )
+            count += 1
+    finally:
+        if prev_suite is None:
+            os.environ.pop("BENCHMARK_SUITE_ID", None)
+        else:
+            os.environ["BENCHMARK_SUITE_ID"] = prev_suite
+        if prev_commit is None:
+            os.environ.pop("BENCHMARK_GIT_COMMIT", None)
+        else:
+            os.environ["BENCHMARK_GIT_COMMIT"] = prev_commit
     return count

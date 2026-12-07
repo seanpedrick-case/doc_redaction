@@ -238,6 +238,31 @@ def _consume_prompt_events(
     )
 
 
+def _estimate_tokens_from_messages(messages: list[dict[str, Any]]) -> tuple[int, int]:
+    """Chars/``PI_SESSION_CHARS_PER_TOKEN`` estimate over session messages.
+
+    Input approximates the full re-sent history (all message content); output
+    counts assistant text only. Used when the backend reports no usage.
+    """
+    try:
+        chars_per_token = max(
+            1.0, float(os.environ.get("PI_SESSION_CHARS_PER_TOKEN") or 4)
+        )
+    except ValueError:
+        chars_per_token = 4.0
+    chars_in = 0
+    chars_out = 0
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        text = message.get("content")
+        text = text if isinstance(text, str) else ""
+        if message.get("role") == "assistant":
+            chars_out += len(text)
+        chars_in += len(text)
+    return round(chars_in / chars_per_token), round(chars_out / chars_per_token)
+
+
 def run_agent_turn(
     *,
     orchestrator: str,
@@ -294,14 +319,34 @@ def run_agent_turn(
                 result.llm_output_tokens = usage.llm_output_tokens
             except Exception:
                 pass
+        else:
+            # LangGraph and other in-process runtimes: usage accumulated from
+            # AIMessage.usage_metadata during streaming; fall back to a chars/4
+            # estimate over the session messages when the backend reports none.
             try:
-                from pi_session_usage import last_assistant_text_from_messages
-
-                result.final_output = last_assistant_text_from_messages(
-                    runtime.get_messages()
-                )
+                usage = getattr(runtime, "llm_token_usage", None)
+                if isinstance(usage, dict):
+                    result.llm_input_tokens = int(usage.get("input_tokens") or 0)
+                    result.llm_output_tokens = int(usage.get("output_tokens") or 0)
             except Exception:
                 pass
+            if not (result.llm_input_tokens or result.llm_output_tokens):
+                try:
+                    est_in, est_out = _estimate_tokens_from_messages(
+                        runtime.get_messages()
+                    )
+                    result.llm_input_tokens = est_in
+                    result.llm_output_tokens = est_out
+                except Exception:
+                    pass
+        try:
+            from pi_session_usage import last_assistant_text_from_messages
+
+            result.final_output = last_assistant_text_from_messages(
+                runtime.get_messages()
+            )
+        except Exception:
+            pass
     finally:
         try:
             runtime.close()
