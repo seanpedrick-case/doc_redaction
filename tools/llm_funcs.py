@@ -2142,6 +2142,19 @@ def construct_azure_client(in_api_key: str, endpoint: str) -> Tuple[object, dict
         raise
 
 
+def _bedrock_model_deprecates_temperature(model_choice: str) -> bool:
+    """
+    Returns True for Bedrock model IDs where the Converse API rejects `temperature`
+    with a ValidationException. Newer Anthropic Claude models (major version 5+,
+    e.g. Claude Sonnet 5, Opus 5.5) deprecate `temperature`. Handles region-prefixed
+    IDs such as "us.anthropic.claude-sonnet-5-..." and inference profile IDs.
+    """
+    if not model_choice:
+        return False
+    match = re.search(r"claude-[a-z]+-(\d+)", model_choice.lower())
+    return match is not None and int(match.group(1)) >= 5
+
+
 def call_aws_bedrock(
     prompt: str,
     system_prompt: str,
@@ -2170,8 +2183,10 @@ def call_aws_bedrock(
 
     inference_config = {
         "maxTokens": max_tokens,
-        "temperature": temperature,
     }
+    # Newer Anthropic models (Claude 5+) reject `temperature` in the Converse API.
+    if not _bedrock_model_deprecates_temperature(model_choice):
+        inference_config["temperature"] = temperature
 
     # Using an assistant prefill only works for Anthropic models.
     if assistant_prefill and "anthropic" in model_choice:

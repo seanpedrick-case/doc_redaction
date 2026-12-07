@@ -104,7 +104,10 @@ from tools.helper_functions import (
     strip_vlm_thinking_tags,
 )
 from tools.inference_attention import resolve_paddle_attn_implementation
-from tools.llm_funcs import _extract_choice_message_text
+from tools.llm_funcs import (
+    _bedrock_model_deprecates_temperature,
+    _extract_choice_message_text,
+)
 from tools.load_spacy_model_custom_recognisers import custom_entities
 from tools.ocr_reading_order import build_line_groups
 from tools.presidio_analyzer_custom import recognizer_result_from_dict
@@ -2040,7 +2043,10 @@ def _call_bedrock_vlm_api(
     inference_config = {
         "maxTokens": max_new_tokens if max_new_tokens is not None else 4096,
     }
-    if temperature is not None:
+    # Newer Anthropic models (Claude 5+) reject `temperature` in the Converse API.
+    if temperature is not None and not _bedrock_model_deprecates_temperature(
+        model_choice
+    ):
         inference_config["temperature"] = temperature
     if top_p is not None:
         inference_config["topP"] = top_p

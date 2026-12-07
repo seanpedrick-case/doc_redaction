@@ -1620,7 +1620,6 @@ def run_benchmark_suite(
     envelope["exit_code"] = suite_exit
 
     out_json = outputs_dir / f"{suite_id}.json"
-    out_json.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
     envelope["report_path"] = str(out_json)
     try:
         envelope["summary_csv_path"] = str(
@@ -1629,6 +1628,9 @@ def run_benchmark_suite(
     except Exception as exc:
         # Aggregation is best-effort: never fail the suite over the summary CSV.
         print(f"Warning: could not write suite summary CSV: {exc}")
+    # Write the report last so the persisted JSON includes report_path and
+    # summary_csv_path.
+    out_json.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
     return envelope, envelope["exit_code"]
 
 
