@@ -62,6 +62,8 @@ class LangGraphAgentRuntime(AgentRuntime):
         self._lock = threading.Lock()
         self._pending_ui_notices: list[dict[str, Any]] = []
         self._pending_ui_history: list[dict[str, Any]] = []
+        self._llm_input_tokens = 0
+        self._llm_output_tokens = 0
 
     @property
     def orchestrator(self) -> str:
@@ -70,6 +72,14 @@ class LangGraphAgentRuntime(AgentRuntime):
     @property
     def running(self) -> bool:
         return self._running
+
+    @property
+    def llm_token_usage(self) -> dict[str, int]:
+        """Cumulative LLM token usage reported by the chat model this session."""
+        return {
+            "input_tokens": self._llm_input_tokens,
+            "output_tokens": self._llm_output_tokens,
+        }
 
     @property
     def prompt_stream_active(self) -> bool:
@@ -95,6 +105,8 @@ class LangGraphAgentRuntime(AgentRuntime):
         self._messages = []
         self._abort_requested = False
         self._is_compacting = False
+        self._llm_input_tokens = 0
+        self._llm_output_tokens = 0
         reset_langgraph_tool_session_state(self._session_hash)
 
     def set_model(self, provider: str, model_id: str) -> dict[str, Any]:
@@ -155,6 +167,12 @@ class LangGraphAgentRuntime(AgentRuntime):
         loop_break_requested: list[bool] | None = None,
     ) -> Iterator[AgentStreamEvent]:
         if isinstance(msg, AIMessage):
+            usage = msg.usage_metadata if isinstance(msg.usage_metadata, dict) else {}
+            try:
+                self._llm_input_tokens += int(usage.get("input_tokens") or 0)
+                self._llm_output_tokens += int(usage.get("output_tokens") or 0)
+            except (TypeError, ValueError):
+                pass
             text = self._stringify_content(msg.content)
             if text:
                 assistant_chunks.append(text)
