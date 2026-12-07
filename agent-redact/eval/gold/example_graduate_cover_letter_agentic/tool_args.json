@@ -1,0 +1,189 @@
+{
+  "tool_calls": [
+    {
+      "tool": "read",
+      "args": {
+        "path": "/home/user/app/workspace/.pi/skills/doc-redaction-app/SKILL.md"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "ls -la /home/user/app/workspace/ek9x9vtm82o/ && ls /home/user/app/workspace/.pi/helpers/ 2>/dev/null; ls /home/user/app/workspace/.pi/skills/doc-redaction-modifications/ 2>/dev/null"
+      }
+    },
+    {
+      "tool": "read",
+      "args": {
+        "path": "/home/user/app/workspace/.pi/skills/doc-redaction-modifications/SKILL.md"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o && python -c \"import gradio_client, httpx, pandas, fitz; print('ok')\" 2>&1; python - <<'EOF'\nimport fitz\ndoc = fitz.open(\"graduate-job-example-cover-letter.pdf\")\nprint(\"pages:\", len(doc))\nfor i, page in enumerate(doc):\n    print(f\"--- page {i+1} (w={page.rect.width:.1f} h={page.rect.height:.1f}) ---\")\n    print(page.get_text())\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/.pi/helpers && grep -n \"^def \\|^class \" remote_redaction.py | head -30 && sed -n '1,40p' run_doc_redact.py 2>/dev/null | head -60"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/.pi/helpers && sed -n '40,140p' run_doc_redact.py && sed -n '190,243p' remote_redaction.py"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o && mkdir -p redact/graduate-job-example-cover-letter.pdf/output_redact && python /home/user/app/workspace/.pi/helpers/run_doc_redact.py \\\n  --pdf graduate-job-example-cover-letter.pdf \\\n  --dest redact/graduate-job-example-cover-letter.pdf/output_redact \\\n  --ocr-method \"Local model - selectable text\" \\\n  --pii-method \"Local\" \\\n  --redact-entities '[\"PERSON\",\"LOCATION\",\"STREETNAME\",\"UKPOSTCODE\"]' \\\n  --deny-list '[\"UK Health Trust\",\"Newcastle University\",\"NU Sociology Society\",\"Newcastle upon Tyne\",\"Newcastle\",\"London\",\"Ghana\"]' \\\n  --allow-list '[\"Wilson\"]' 2>&1 | tail -30",
+        "timeout": 900
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf/output_redact && python - <<'EOF'\nimport pandas as pd, glob\nrev = pd.read_csv(glob.glob(\"*_review_file.csv\")[0], encoding=\"utf-8-sig\")\nprint(\"REVIEW FILE:\", rev.columns.tolist())\npd.set_option(\"display.width\", 250); pd.set_option(\"display.max_columns\", 50)\nprint(rev.to_string())\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "find /home/user/app/workspace -name \"verify_redaction_coverage.py\" 2>/dev/null; ls /home/user/app/workspace/ ; cat /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf/output_redact/tool_args.json 2>/dev/null | head -40"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf/output_redact && cat app_run_meta.json app_eval_settings.json 2>/dev/null | head -60; echo ---; python -c \"import json;d=json.load(open('eval_summary.json'));print(json.dumps(d,indent=1)[:1500])\""
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o && python - <<'EOF'\nimport sys, os\nsys.path.insert(0, \"/home/user/app/workspace/.pi/helpers\")\nimport remote_redaction as rr\nprint(\"split:\", rr.split_redaction_backend())\nroot = rr.doc_redaction_output_root()\nprint(\"output_root:\", root)\n# how does fetch decide local vs http? peek at source of fetch_redaction_files\nimport inspect, textwrap\nsrc = inspect.getsource(rr.fetch_redaction_files)\nprint(src[:2000])\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && mkdir -p review && python - <<'EOF'\nimport pandas as pd, glob\n\nsrc = glob.glob(\"output_redact/*_review_file.csv\")[0]\ndf = pd.read_csv(src, encoding=\"utf-8-sig\")\n\nremove_ids = {\n    \"eXNPRMxCI92V\",  # 'Newcastle' sub-box (dup of full 'Newcastle upon Tyne')\n    \"zNhPvBsFoKKY\",  # 'Tyne' sub-box (dup)\n    \"y2Af5akpZTAt\",  # PERSON 'Mark Wilson' -> must NOT redact (exception: Mr Wilson)\n    \"gs1uUhTbDwYH\",  # 'UK' sub-box (dup of UK Health Trust)\n    \"wjaZmBo6lodg\",  # 'LOCATION - CUSTOM' dup of UK Health Trust\n    \"HvIiQdv16j0E\",  # LOCATION 'Newcastle' dup of CUSTOM box\n    \"SmYA9r61BpTA\",  # LOCATION 'Ghana' dup of CUSTOM box\n    \"fLzwi0RXCm0v\",  # LOCATION 'London' dup of CUSTOM box\n}\nkept = df[~df[\"id\"].isin(remove_ids)]\nprint(f\"rows: {len(df)} -> {len(kept)}\")\n\nout = \"review/graduate-job-example-cover-letter_review_file.csv\"\nkept.to_csv(out, index=False, encoding=\"utf-8-sig\")\nprint(\"wrote\", out)\n\n# sanity: normalized coords, Wilson not boxed\nbbox = [\"xmin\",\"ymin\",\"xmax\",\"ymax\"]\nassert kept[bbox].max().max() <= 1.0, \"coords not normalized\"\nassert kept[\"text\"].str.contains(\"Wilson\").sum() == 0, \"Wilson still boxed!\"\nprint(kept[[\"page\",\"label\",\"xmin\",\"ymin\",\"xmax\",\"ymax\",\"text\"]].to_string())\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport pandas as pd, glob, re\nimport fitz  # noqa\n\nwords = pd.read_csv(glob.glob(\"../output_redact/*_ocr_results_with_words_*.csv\")[0], encoding=\"utf-8-sig\")\nboxes = pd.read_csv(\"review/graduate-job-example-cover-letter_review_file.csv\", encoding=\"utf-8-sig\")\nprint(\"word cols:\", words.columns.tolist()[:12])\n\ndef inter(w, b):\n    return not (w[\"word_x1\"] <= b[\"xmin\"] or w[\"word_x0\"] >= b[\"xmax\"] or\n                w[\"word_y1\"] <= b[\"ymin\"] or w[\"word_y0\"] >= b[\"ymax\"])\n\nmust_redact = {\n  \"names (excl. Wilson)\": r\"Rachel|Sullivan\",\n  \"orgs\": r\"UK Health Trust|Newcastle University|NU Sociology Society\",\n  \"places\": r\"\\bNewcastle\\b|\\bTyne\\b|\\bLondon\\b|\\bGhana\\b\",\n  \"addresses/postcodes\": r\"Westmoreland|Whitehall|Drive|Square|\\d+\\s*(NE1|SW1)|8LT|9LT\",\n}\nmust_not = r\"Wilson|\\bMr\\b\"\n\ndef check(pattern, label):\n    rx = re.compile(pattern, re.I)\n    hits = words[words[\"word_text\"].astype(str).str.contains(rx)]\n    uncovered, flagged_nonredact = [], []\n    for _, w in hits.iterrows():\n        covered = any(inter(w, b) for _, b in boxes.iterrows())\n        (covered or flagged_nonredact.append(w[\"word_text\"]) if False else None)\n        if not covered: uncovered.append((w[\"word_text\"], round(w[\"word_x0\"],3), round(w[\"word_y0\"],3)))\n    print(f\"[{label}] hits={len(hits)} uncovered={uncovered}\")\n\nfor label, pat in must_redact.items(): check(pat, label)\n\n# must-not-redact: any Wilson/Mr word intersecting a box?\nrx = re.compile(must_not, re.I)\nhits = words[words[\"word_text\"].astype(str).str.contains(rx)]\nbad = [(w[\"word_text\"], round(w[\"word_x0\"],3), round(w[\"word_y0\"],3)) for _, w in hits.iterrows() if any(inter(w,b) for _,b in boxes.iterrows())]\nprint(f\"[must-not-redact Wilson/Mr] hits={len(hits)} covered_by_boxes={bad}\")\n\n# preview PNG\npdf = fitz.open(\"../../graduate-job-example-cover-letter.pdf\")\npage = pdf[0]; W,H = page.rect.width, page.rect.height\nimport PIL.Image, PIL.ImageDraw\npix = page.get_pixmap(dpi=110); img = PIL.Image.frombytes(\"RGB\",[pix.width,pix.height],pix.samples)\nd = PIL.ImageDraw.Draw(img)\nfor _,b in boxes.iterrows():\n    d.rectangle([b[\"xmin\"]*W/595.3*pix.width/W* (W/W), ], outline=\"red\") if False else None\n    x0,y0,x1,y1 = b[\"xmin\"]/W*pix.width, b[\"ymin\"]/H*pix.height, b[\"xmax\"]/W*pix.width, b[\"ymax\"]/H*pix.height\n    d.rectangle([x0,y0,x1,y1], outline=\"red\", width=2)\nimg.save(\"review/preview_p1_boxes.png\")\nprint(\"preview saved\")\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport pandas as pd, glob, re\nimport fitz, PIL.Image, PIL.ImageDraw\n\nwords = pd.read_csv(glob.glob(\"output_redact/*_ocr_results_with_words_*.csv\")[0], encoding=\"utf-8-sig\")\nboxes = pd.read_csv(\"review/graduate-job-example-cover-letter_review_file.csv\", encoding=\"utf-8-sig\")\nprint(\"word cols:\", words.columns.tolist())\n\ndef inter(w, b):\n    return not (w[\"word_x1\"] <= b[\"xmin\"] or w[\"word_x0\"] >= b[\"xmax\"] or\n                w[\"word_y1\"] <= b[\"ymin\"] or w[\"word_y0\"] >= b[\"ymax\"])\n\nmust_redact = {\n  \"names(excl Wilson)\": r\"Rachel|Sullivan\",\n  \"orgs\": r\"UK|Health|Trust|University|Sociology\",\n  \"places\": r\"\\bNewcastle\\b|\\bTyne\\b|\\bLondon\\b|\\bGhana\\b\",\n  \"addresses/postcodes\": r\"Westmoreland|Whitehall|\\bDrive\\b|\\bSquare\\b|NE1|8LT|SW1|9LT\",\n}\n\nfor label, pat in must_redact.items():\n    rx = re.compile(pat)\n    hits = words[words[\"word_text\"].astype(str).str.contains(rx)]\n    uncovered = [(w[\"word_text\"], round(w[\"word_x0\"],3), round(w[\"word_y0\"],3)) for _, w in hits.iterrows() if not any(inter(w,b) for _,b in boxes.iterrows())]\n    print(f\"[{label}] hits={len(hits)} uncovered={uncovered}\")\n\nrx = re.compile(r\"Wilson|\\bMr\\b\")\nhits = words[words[\"word_text\"].astype(str).str.contains(rx)]\nbad = [(w[\"word_text\"], round(w[\"word_x0\"],3), round(w[\"word_y0\"],3)) for _, w in hits.iterrows() if any(inter(w,b) for _,b in boxes.iterrows())]\nprint(f\"[must-not Wilson/Mr] hits={len(hits)} covered_by_boxes={bad}\")\n\npdf = fitz.open(\"../../graduate-job-example-cover-letter.pdf\")\npage = pdf[0]; W,H = page.rect.width, page.rect.height\npix = page.get_pixmap(dpi=110)\nimg = PIL.Image.frombytes(\"RGB\",[pix.width,pix.height],pix.samples)\nd = PIL.ImageDraw.Draw(img)\nfor _,b in boxes.iterrows():\n    d.rectangle([b[\"xmin\"]/W*pix.width, b[\"ymin\"]/H*pix.height, b[\"xmax\"]/W*pix.width, b[\"ymax\"]/H*pix.height], outline=\"red\", width=2)\nimg.save(\"review/preview_p1_boxes.png\")\nprint(\"preview saved\")\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport pandas as pd, glob, re\nwords = pd.read_csv(glob.glob(\"output_redact/*_ocr_results_with_words_*.csv\")[0], encoding=\"utf-8-sig\")\nlines = words.groupby([\"page\",\"line\"], sort=False).agg(text=(\"line_text\",\"first\"), y0=(\"line_y0\",\"min\")).reset_index()\nfor _,l in lines.iterrows():\n    if re.search(r\"\\bHealth\\b|\\bUK\\b|\\bTrust\\b\", l[\"text\"]):\n        print(f\"y={l['y0']:.3f}  {l['text']}\")\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport pandas as pd, glob, re\nwords = pd.read_csv(glob.glob(\"output_redact/*_ocr_results_with_words_*.csv\")[0], encoding=\"utf-8-sig\")\nwords[\"line_text\"] = words[\"line_text\"].astype(str)\nlines = words.groupby([\"page\",\"line\"], sort=False).agg(text=(\"line_text\",\"first\"), y0=(\"line_y0\",\"min\")).reset_index()\nfor _,l in lines.iterrows():\n    if re.search(r\"\\bHealth\\b|\\bUK\\b|\\bTrust\\b\", l[\"text\"]):\n        print(f\"y={l['y0']:.3f}  {l['text']}\")\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport pandas as pd, glob, re\nwords = pd.read_csv(glob.glob(\"output_redact/*_ocr_results_with_words_*.csv\")[0], encoding=\"utf-8-sig\")\nwords[\"line_text\"] = words[\"line_text\"].fillna(\"\").astype(str)\nlines = (words.groupby([\"page\",\"line\"], sort=False)\n           .agg(text=(\"line_text\",\"first\"), y0=(\"line_y0\",\"min\")).reset_index())\nfor _,l in lines.iterrows():\n    t = str(l[\"text\"])\n    if re.search(r\"\\bHealth\\b|\\bUK\\b|\\bTrust\\b\", t):\n        print(f\"y={float(l['y0']):.3f}  {t}\")\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport pandas as pd, glob, re\nwords = pd.read_csv(glob.glob(\"output_redact/*_ocr_results_with_words_*.csv\")[0], encoding=\"utf-8-sig\")\nlines = (words.sort_values([\"page\",\"line\",\"word_x0\"])\n           .groupby([\"page\",\"line\"], sort=False)\n           .agg(text=(\"word_text\", lambda s: \" \".join(map(str,s))), y0=(\"word_y0\",\"min\"))\n           .reset_index())\nfor _,l in lines.iterrows():\n    t = str(l[\"text\"])\n    if re.search(r\"\\bHealth\\b|\\bUK\\b|\\bTrust\\b\", t):\n        print(f\"y={float(l['y0']):.3f}  {t}\")\nEOF"
+      }
+    },
+    {
+      "tool": "read",
+      "args": {
+        "path": "/home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf/review/preview_p1_boxes.png"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport pandas as pd, glob\nimport fitz, PIL.Image, PIL.ImageDraw\n\nboxes = pd.read_csv(\"review/graduate-job-example-cover-letter_review_file.csv\", encoding=\"utf-8-sig\")\npdf = fitz.open(\"../../graduate-job-example-cover-letter.pdf\")\npage = pdf[0]\npix = page.get_pixmap(dpi=110)\nimg = PIL.Image.frombytes(\"RGB\",[pix.width,pix.height],pix.samples)\nd = PIL.ImageDraw.Draw(img)\nfor _,b in boxes.iterrows():\n    d.rectangle([b[\"xmin\"]*pix.width, b[\"ymin\"]*pix.height, b[\"xmax\"]*pix.width, b[\"ymax\"]*pix.height], outline=\"red\", width=2)\nimg.save(\"review/preview_p1_boxes.png\")\n# verify red pixels present\nimport numpy as np\na = np.asarray(img)\nprint(\"red px:\", int(((a[:,:,0]>200)&(a[:,:,1]<80)&(a[:,:,2]<80)).sum()))\nEOF"
+      }
+    },
+    {
+      "tool": "read",
+      "args": {
+        "path": "/home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf/review/preview_p1_boxes.png"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && mkdir -p review/output_review_final && python - <<'EOF' 2>&1 | tail -40\nimport sys, json\nfrom pathlib import Path\nsys.path.insert(0, \"/home/user/app/workspace/.pi/helpers\")\nfrom gradio_client import handle_file\nfrom remote_redaction import make_redaction_client, extract_server_paths\n\npdf = Path(\"../../graduate-job-example-cover-letter.pdf\").resolve()\ncsv_in = Path(\"review/graduate-job-example-cover-letter_review_file.csv\").resolve()\n\nclient = make_redaction_client()\nraw = client.predict(handle_file(str(pdf)), handle_file(str(csv_in)), None, api_name=\"/review_apply\")\n\npaths, message = (raw[0], raw[1]) if isinstance(raw, (list, tuple)) and len(raw) >= 2 else (raw, \"\")\nserver_paths = extract_server_paths(raw)\nprint(\"MESSAGE:\", str(message)[:500])\nprint(\"SERVER PATHS:\")\nfor p in server_paths: print(\" \", p)\n\nfrom remote_redaction import fetch_redaction_files\nsaved = fetch_redaction_files(server_paths, \"review/output_review_final\")\nprint(\"SAVED:\")\nfor s in saved: print(\" \", s)\n\nPath(\"review/server_paths.json\").write_text(json.dumps({\"server_paths\": server_paths}, indent=1))\nEOF",
+        "timeout": 900
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "grep -n \"agent\\|X-Agent\\|api_key\" /home/user/app/workspace/.pi/helpers/remote_redaction.py | head -20; env | grep -i \"agent\\|redact\" | sed 's/=.*/=***/' "
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport httpx, json\n\nBASE = \"http://host.docker.internal:7861\"\npayload = {\n  \"review_csv_path\": \"/home/user/app/output/cf52a907950840c9ad861ade3cb135b7_graduate-job-example-cover-letter.pdf_review_file.csv\",\n  \"ocr_words_csv_path\": \"/home/user/app/output/b50c1b211ed54bb2807b8d397037ce63_graduate-job-example-cover-letter_ocr_results_with_words_local_text.csv\",\n  \"must_redact\": [\n    r\"Rachel|Sullivan\",\n    r\"UK Health Trust|Newcastle University|NU Sociology Society\",\n    r\"\\bNewcastle\\b|\\bTyne\\b|\\bLondon\\b|\\bGhana\\b\",\n    r\"Westmoreland|Whitehall|NE1 ?8LT|SW1 ?9LT\",\n  ],\n  \"must_not_redact\": [r\"\\bWilson\\b\", r\"\\bMr\\b\"],\n  \"redacted_pdf_path\": \"/home/user/app/output/cf52a907950840c9ad861ade3cb135b7_graduate-job-example-cover-letter_redacted.pdf\",\n  \"sample_pixels\": True,\n}\nr = httpx.post(f\"{BASE}/agent/verify_redaction_coverage\", json=payload, timeout=600)\nprint(\"status:\", r.status_code)\ndata = r.json() if r.headers.get(\"content-type\",\"\").startswith(\"application/json\") else {\"raw\": r.text[:2000]}\nopen(\"review/coverage_post_apply.json\",\"w\").write(json.dumps(data, indent=1))\nprint(json.dumps(data, indent=1)[:4000])\nEOF",
+        "timeout": 700
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o && python - <<'EOF'\nimport httpx\nfrom urllib.parse import quote\nBASE=\"http://host.docker.internal:7861\"\nstem=\"b50c1b211ed54bb2807b8d397037ce63_graduate-job-example-cover-letter\"\ncands = [\n f\"/home/user/app/output/{stem}_ocr_results_with_words_local_text.csv\",\n f\"/home/user/app/output/e708d697/{stem}_ocr_results_with_words_local_text.csv\",\n f\"/home/user/app/output/{stem}_ocr_results_with_words_local_ocr.csv\",\n f\"/home/user/app/output/e708d697/{stem}_ocr_results_with_words_local_ocr.csv\",\n f\"/home/user/app/output/{stem}_review_file.csv\",\n]\nfor c in cands:\n    r = httpx.get(f\"{BASE}/gradio_api/file={quote(c, safe='')}\", timeout=60)\n    print(r.status_code, len(r.content), c)\nEOF"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport httpx, json\n\nBASE = \"http://host.docker.internal:7861\"\npayload = {\n  \"review_csv_path\": \"/home/user/app/output/cf52a907950840c9ad861ade3cb135b7_graduate-job-example-cover-letter.pdf_review_file.csv\",\n  \"ocr_words_csv_path\": \"/home/user/app/output/e708d697/b50c1b211ed54bb2807b8d397037ce63_graduate-job-example-cover-letter_ocr_results_with_words_local_text.csv\",\n  \"must_redact\": [\n    r\"Rachel|Sullivan\",\n    r\"UK Health Trust|Newcastle University|NU Sociology Society\",\n    r\"\\bNewcastle\\b|\\bTyne\\b|\\bLondon\\b|\\bGhana\\b\",\n    r\"Westmoreland|Whitehall|NE1 ?8LT|SW1 ?9LT\",\n  ],\n  \"must_not_redact\": [r\"\\bWilson\\b\", r\"\\bMr\\b\"],\n  \"redacted_pdf_path\": \"/home/user/app/output/cf52a907950840c9ad861ade3cb135b7_graduate-job-example-cover-letter_redacted.pdf\",\n  \"sample_pixels\": True,\n}\nr = httpx.post(f\"{BASE}/agent/verify_redaction_coverage\", json=payload, timeout=600)\nprint(\"status:\", r.status_code)\ndata = r.json() if \"json\" in r.headers.get(\"content-type\",\"\") else {\"raw\": r.text[:3000]}\nopen(\"review/coverage_post_apply.json\",\"w\").write(json.dumps(data, indent=1))\nprint(json.dumps(data, indent=1)[:5000])\nEOF",
+        "timeout": 700
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && python - <<'EOF'\nimport fitz, re, glob, PIL.Image\n\np = sorted(glob.glob(\"review/output_review_final/*_redacted.pdf\"), key=lambda f: __import__(\"os\").path.getmtime(f))[-1]\ndoc = fitz.open(p)\ntext = \"\\n\".join(pg.get_text() for pg in doc)\nprint(\"deliverable:\", p, \"| pages:\", len(doc))\n\nmust_be_gone = [\"Rachel\",\"Sullivan\",\"UK Health Trust\",\"Newcastle University\",\"NU Sociology Society\",\n                \"Westmoreland\",\"Whitehall\",\"NE1 8LT\",\"SW1 9LT\"]\nprint(\"\\n-- must be ABSENT from text layer --\")\nfor t in must_be_gone:\n    print(f\"  {t!r}: {'LEAK' if t in text else 'absent \u2713'}\")\n\nmust_be_kept = [\"Mr Mark Wilson\",\"Dear Mr Wilson\"]\nprint(\"-- must be PRESENT (exception) --\")\nfor t in must_be_kept:\n    print(f\"  {t!r}: {'present \u2713' if t in text else 'MISSING!'}\")\n\n# standalone place mentions\nfor pat,name in [(r\"\\bGhana\\b\",\"Ghana\"),(r\"\\bNewcastle\\b\",\"Newcastle\"),(r\"\\bLondon\\b\",\"London\")]:\n    m = re.findall(pat, text)\n    print(f\"  {name}: {'LEAK x'+str(len(m)) if m else 'absent \u2713'}\")\n\n# render redacted page for visual check\npix = doc[0].get_pixmap(dpi=110)\nPIL.Image.frombytes(\"RGB\",[pix.width,pix.height],pix.samples).save(\"review/redacted_page1.png\")\nprint(\"\\nrendered review/redacted_page1.png\")\nEOF"
+      }
+    },
+    {
+      "tool": "read",
+      "args": {
+        "path": "/home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf/review/redacted_page1.png"
+      }
+    },
+    {
+      "tool": "write",
+      "args": {
+        "path": "/home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf/review/SUMMARY.md",
+        "content": "# Redaction Summary \u2014 graduate-job-example-cover-letter.pdf\n\n**Date:** 2026-11-18 \u00b7 **Pages:** 1 \u00b7 **Workflow:** `/doc_redact` \u2192 Pass 1 review (OCR/CSV) \u2192 single `/review_apply`\n\n## User redaction requirements\n- Redact any names and titles, apart from Mr Wilson\n- Redact any organisation names\n- Redact any place names\n\n## What was done\n\n### Initial redaction (`/doc_redact`)\n- `ocr_method`: `Local model - selectable text`, `pii_method`: `Local`\n- Entities: `PERSON`, `LOCATION`, `STREETNAME`, `UKPOSTCODE` (+ auto-added `CUSTOM`)\n- Deny list (orgs/places not covered by Local entities): UK Health Trust, Newcastle University, NU Sociology Society, Newcastle upon Tyne, Newcastle, London, Ghana\n- Allow list: Wilson\n\n### Pass 1 review edits (24 \u2192 16 rows)\nRemoved from the proposed review CSV:\n| Row | Reason |\n|-----|--------|\n| PERSON \u201cMark Wilson\u201d (recipient block) | **Exception \u2014 Mr Wilson must not be redacted** (allow-list did not suppress the box; removed manually) |\n| \u201cNewcastle\u201d / \u201cTyne\u201d sub-boxes | Duplicates of full \u201cNewcastle upon Tyne\u201d box |\n| \u201cUK\u201d / \u201cLOCATION-CUSTOM UK UK Health Trust\u201d boxes | Duplicates of the UK Health Trust box (recipient block) |\n| LOCATION duplicates of CUSTOM boxes (Newcastle, Ghana, London) | Redundant identical boxes \u2014 kept one per term |\n\nNo rows were added \u2014 word-OCR alignment confirmed all required terms already boxed.\n\n### Apply\n- **One** `/review_apply` call (original PDF + edited CSV). Deliverable: `cf52a907950840c9ad861ade3cb135b7_graduate-job-example-cover-letter_redacted.pdf`.\n\n## Coverage results (post-apply, `POST /agent/verify_redaction_coverage`, `sample_pixels: true`)\n- **`pass_strict: true`** \u2705 \u00b7 `pass_with_cleanup: true` \u2705\n- Page 1: 16 review rows \u00b7 `uncovered_terms: []` \u00b7 `over_redacted: []` \u00b7 `suspicious_rows: []` \u00b7 `text_layer_leaks: []` \u00b7 `pixel_failures: []`\n- No pages flagged for VLM \u2192 **Pass 2 not required / not run**\n\n## Text-layer verification (PyMuPDF on post-apply `_redacted.pdf`)\n- Absent (redacted): Rachel, Sullivan, UK Health Trust (\u00d74), Newcastle University, NU Sociology Society, Westmoreland Drive, Whitehall Square, NE1 8LT, SW1 9LT, Newcastle (\u00d72), London (\u00d72), Ghana\n- Present (exception honored): **\u201cMr Mark Wilson\u201d** and **\u201cDear Mr Wilson\u201d**\n\n## Judgment calls (visible in deliverable \u2014 flag if you disagree)\n| Text | Decision | Rationale |\n|------|----------|-----------|\n| \u201cMr Mark Wilson\u201d / \u201cDear Mr Wilson\u201d | Kept intact | User exception is for Mr Wilson; his full name + title kept as one unit (redacting only the middle name would split a single identity reference) |\n| Job titles: \u201cCommunity Health Development Officer\u201d, \u201cTreasurer\u201d | Not redacted | Interpreted user\u2019s \u201cnames and titles\u201d as personal names/honorifics, not role/position names; the Re: line identifies the advertised post. No other honorifics (Mr/Mrs/Dr) exist in the document |\n| \u201cHealth UK recruitment site\u201d | Not redacted | Reads as a website reference, not an organisation name (the org is \u201cUK Health Trust\u201d, fully redacted) |\n| Dissertation title \u2018Generational Change in Local Health Awareness\u2019; date 11th January 2015; ref [HD/12/2014] | Not redacted | Not names/orgs/places per the three user bullets |\n\n## Artifacts\n- **Deliverable (post-apply):** `review/output_review_final/cf52a907950840c9ad861ade3cb135b7_graduate-job-example-cover-letter_redacted.pdf`\n- Review copy (text retained \u2014 QA only): `review/output_review_final/\u2026_redactions_for_review.pdf`\n- Applied review CSV: `review/output_review_final/cf52a907950840c9ad861ade3cb135b7_graduate-job-example-cover-letter.pdf_review_file.csv`\n- Edited pre-apply CSV: `review/graduate-job-example-cover-letter_review_file.csv`\n- Initial run artifacts (draft redacted PDF, OCR word/line CSVs): `output_redact/`\n- Coverage report JSON: `review/coverage_post_apply.json` \u00b7 Preview PNGs: `review/preview_p1_boxes.png`, `review/redacted_page1.png`\n\n**No user sign-off needed unless the judgment calls above should be tightened (e.g. also redact job titles or \u201cHealth UK\u201d).** Human review of redacted material is still assumed downstream.\n"
+      }
+    },
+    {
+      "tool": "bash",
+      "args": {
+        "command": "cd /home/user/app/workspace/ek9x9vtm82o/redact/graduate-job-example-cover-letter.pdf && ls -la review/output_review_final/ review/*.md review/*.json output_redact/ | head -40"
+      }
+    }
+  ]
+}

@@ -38,6 +38,8 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "pii_llm_model",
     "chosen_local_ocr_model",
     "chosen_ocr_model",
+    "hybrid_textract_bedrock_vlm",
+    "hybrid_ocr_confidence_threshold",
     "encourage_vlm_faces",
     "encourage_vlm_signatures",
     "gold_case_path",
@@ -190,6 +192,30 @@ def _benchmark_csv_metadata() -> dict[str, str]:
     return {
         "benchmark_suite_id": (os.environ.get("BENCHMARK_SUITE_ID") or "").strip(),
         "git_commit": (os.environ.get("BENCHMARK_GIT_COMMIT") or "").strip(),
+    }
+
+
+def _hybrid_ocr_env_columns() -> dict[str, str]:
+    """Effective HYBRID_TEXTRACT_BEDROCK_VLM / HYBRID_OCR_CONFIDENCE_THRESHOLD.
+
+    Prefers the parsed values from ``tools.config`` (which loads the app config
+    env file and writes defaults into ``os.environ``); falls back to raw
+    ``os.environ`` so standalone eval CLI runs still record the values.
+    """
+    try:
+        from tools.config import (
+            HYBRID_OCR_CONFIDENCE_THRESHOLD,
+            HYBRID_TEXTRACT_BEDROCK_VLM,
+        )
+
+        vlm_flag = _coerce_bool_csv(HYBRID_TEXTRACT_BEDROCK_VLM)
+        threshold = str(HYBRID_OCR_CONFIDENCE_THRESHOLD).strip()
+    except Exception:
+        vlm_flag = _coerce_bool_csv(os.environ.get("HYBRID_TEXTRACT_BEDROCK_VLM"))
+        threshold = (os.environ.get("HYBRID_OCR_CONFIDENCE_THRESHOLD") or "").strip()
+    return {
+        "hybrid_textract_bedrock_vlm": vlm_flag,
+        "hybrid_ocr_confidence_threshold": threshold,
     }
 
 
@@ -636,6 +662,7 @@ def append_eval_run_summary_row(
         "follow_up_steer_count": summary.get("follow_up_steer_count", ""),
         "run_source": run_source,
         **_benchmark_csv_metadata(),
+        **_hybrid_ocr_env_columns(),
         "app_version": app_version_from_pyproject(),
         "run_timestamp_utc": _run_timestamp_from_dir(run_dir),
         "summary_appended_at_utc": _utc_now_iso(),

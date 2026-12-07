@@ -1,0 +1,48 @@
+# Partial scaffold from app.py example settings — tune after a blessed run.
+# Lines are regex patterns for verify_redaction_coverage (OCR word match).
+# --- mined from shipped doc_redaction/example_data/example_outputs/Partnership-Agreement-Toolkit_0_0.pdf_review_file.csv (bootstrap) ---
+U\.S\.
+akaplan@sister\-cities\.org
+\(202\)
+347\-8630
+U\.\ A\.E
+ABU\ DHABI
+HOUSTON,\ TEXAS
+United\ States\ of\ America
+United\ States
+Houston
+Sheikh\ Mohammed\ bin\ Butti\ AI\ Hamed
+AI\ Hamed
+Lee\ P\.Brown
+Sheikh\ Mohammed\ bin\ Butti
+NEW\ YORK
+NEW\ YORK\ N\.Y\.\ 10007
+N\.Y\.\ 10007
+London
+New\ York\ City
+Thedder\ Rudolph\ W\.\ Giuliani
+Ken\ Livingstone
+Livingstone
+Ken
+Long\ Beach
+California
+USA
+San\ Pablo\ de\ Manta
+Ecuador,\ South\ America
+Long\ Beach,
+San\ Pablo\ de
+San\ Pablo\ de\ Manta,\ Ecundor,\ South\ America
+Manta,\ Ecundor,\ South\ America
+California,\ USA
+Long\ Beach,\ California,\ USA
+South\ America
+Beverly\ 0\ Neill
+Jorge\ O\.\ Zambrano\ Cedeño
+RICHARD\ M\.\ DALEY
+ZHANG\ RONGMAO
+SHENYANG
+# --- entity heuristics (incomplete) ---
+@
+\+?\d
+\d{5}
+(?i)[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}

@@ -1,0 +1,22 @@
+{
+  "chosen_redact_entities": [
+    "CUSTOM"
+  ],
+  "chosen_redact_comprehend_entities": [],
+  "chosen_llm_entities": [
+    "CUSTOM"
+  ],
+  "deny_list": [],
+  "allow_list": [],
+  "text_extraction_method": "Local model - selectable text",
+  "pii_identification_method": "Local transformers LLM",
+  "page_min": 0,
+  "page_max": 0,
+  "text_extraction_only": false,
+  "handwrite_signature_checkbox": [],
+  "custom_llm_instructions": "Redact Lauren's name (always cover the full name if available), email addresses, and phone numbers with the label LAUREN. Redact university names with the label UNIVERSITY. Always include the full university name if available.",
+  "derived_instructions_version": 1,
+  "merged_entities": [
+    "CUSTOM"
+  ]
+}

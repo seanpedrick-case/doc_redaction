@@ -87,7 +87,7 @@ test = ["pytest", "pytest-cov"]
 paddle = [
     "paddlepaddle>=3.3.1,<4", 
     "paddleocr>=3.7.0,<4",
-    "torch<=2.14.1",
+    "torch<=2.15.0",
     "torchvision",
     "transformers>=5.19.0,<6",
 ]
@@ -95,12 +95,14 @@ paddle = [
 # Extra dependencies for VLM models
 # The following installs the CPU compatible version of pytorch. For torch cuda support you should run manually pip install torch==2.13.0 torchvision==0.28.0 --index-url https://download.pytorch.org/whl/cu130 after installation
 vlm = [
-    "torch<=2.14.1",
+    "torch<=2.15.0",
     "torchvision",
     "transformers>=5.19.0,<6",
     "accelerate>=1.15.0,<2",
     "bitsandbytes>=0.50.2,<1", # Needed for on the fly quantisation in transformers
     "sentencepiece>=0.2.2,<1", # Needed for PaddleOCR-VL
+    "tiktoken>=0.11.0,<1", # Required by transformers VLM modeling files (e.g. Qwen4)
+    "xgrammar>=0.1.0,<1", # Required by transformers VLM modeling files
 ]
 
 # Run Gradio as an mcp server

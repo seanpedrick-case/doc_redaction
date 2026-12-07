@@ -1,0 +1,9 @@
+# Partial scaffold from app.py example settings — tune after a blessed run.
+# Lines are regex patterns for verify_redaction_coverage (OCR word match).
+# --- custom LLM instruction literals ---
+Lauren's
+LAUREN
+UNIVERSITY
+@
+\+?\d[\d\s\-]{6,}\d
+(?i)university

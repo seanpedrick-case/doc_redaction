@@ -1,0 +1,18 @@
+{
+  "case_id": "difficult_ocr_cv_photo_faces",
+  "description": "Gradio SHOW_DIFFICULT_OCR_EXAMPLES: CV with photo, CUSTOM_VLM_FACES.",
+  "input_pdf": "doc_redaction/example_data/Example-cv-university-graduaty-hr-role-with-photo-2.pdf",
+  "derived_instructions_version": 1,
+  "eval_consumer": "app",
+  "source": "SHOW_DIFFICULT_OCR_EXAMPLES",
+  "app_example_label": "CV with photo - face identification",
+  "text_extract_method_ui": "Local OCR model - PDFs without selectable text",
+  "pii_method": "Local",
+  "local_ocr_method": "hybrid-paddle-vlm",
+  "page_min": null,
+  "page_max": null,
+  "text_extraction_only": false,
+  "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
+  "input_pdf_sha256": "caf00ca5cb06b8019804d1a7eaeceec772607969e8cad6c34d1d583876345b90",
+  "instructions_sha256": "09d9ebd98d2c37afb940bb1e322208464554ff05df4ff64d8e072243e21162b2"
+}

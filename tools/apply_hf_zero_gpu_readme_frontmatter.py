@@ -25,6 +25,7 @@ colorFrom: indigo
 colorTo: green
 sdk: gradio
 sdk_version: 6.33.0
+python_version: 3.12
 app_file: app.py
 pinned: true
 license: agpl-3.0
@@ -33,9 +34,8 @@ short_description: OCR and redact PDF docs or images with VLMs
 """
 
 # Newest torch ZeroGPU accepts (CONFIG_ERROR if requirements pin anything else).
-HF_ZERO_GPU_TORCH = "2.11.0"
-# torchvision minor that declares Requires-Dist: torch==2.11.0
-HF_ZERO_GPU_TORCHVISION = "0.26.0"
+HF_ZERO_GPU_TORCH = "2.13.0"
+HF_ZERO_GPU_TORCHVISION = "0.28.0"
 
 _README_FRONT_MATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*\n", flags=re.DOTALL)
 # Do not match torchvision / torchaudio / torchcodec.

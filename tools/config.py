@@ -1440,11 +1440,11 @@ INFERENCE_SERVER_TIMEOUT = int(
 )  # Timeout in seconds for API requests
 
 DEFAULT_INFERENCE_SERVER_VLM_MODEL = get_or_create_env_var(
-    "DEFAULT_INFERENCE_SERVER_VLM_MODEL", "qwen_3_5_27b"
+    "DEFAULT_INFERENCE_SERVER_VLM_MODEL", "qwen_3_8_27b"
 )  # Default model name for inference-server VLM API calls. If empty, uses INFERENCE_SERVER_MODEL_NAME or server default
 
 DEFAULT_INFERENCE_SERVER_PII_MODEL = get_or_create_env_var(
-    "DEFAULT_INFERENCE_SERVER_PII_MODEL", "gemma_3_27b"
+    "DEFAULT_INFERENCE_SERVER_PII_MODEL", "qwen_3_8_27b"
 )  # Default model name for inference-server PII detection API calls. If empty, uses INFERENCE_SERVER_MODEL_NAME, CHOSEN_INFERENCE_SERVER_PII_MODEL, or server default
 
 MODEL_CACHE_PATH = get_or_create_env_var("MODEL_CACHE_PATH", "./model_cache")
@@ -1962,6 +1962,7 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE in [
     "Qwen 3.8 27B (4-bit)",
     "Qwen 3.8 27B",
     "Qwen 3.6 35B-A3B",
+    "Qwen 4 35B-A3B",
     "Qwen 3.5 122B-A10B",
     "Gemma 4 31B bnb",
     "Gemma 4 12B bnb",
@@ -1981,6 +1982,8 @@ amazon_models = [
     "anthropic.claude-3-7-sonnet-20250219-v1:0",
     "anthropic.claude-sonnet-4-5-20250929-v1:0",
     "anthropic.claude-sonnet-4-6",
+    "anthropic.claude-sonnet-5",
+    "anthropic.claude-opus-5-5",
     "amazon.nova-micro-v1:0",
     "amazon.nova-lite-v1:0",
     "amazon.nova-pro-v1:0",
@@ -1988,6 +1991,7 @@ amazon_models = [
     "openai.GPT-OSS 20B-1:0",
     "openai.gpt-oss-120b-1:0",
     "google.gemma-3-12b-it",
+    "google.gemma-3-27b-it",
     "mistral.ministral-3-14b-instruct",
 ]
 
@@ -1999,6 +2003,8 @@ if SHOW_AWS_BEDROCK_LLM_MODELS:
             "sonnet_3_7",
             "sonnet_4_5",
             "sonnet_4_6",
+            "anthropic.claude-sonnet-5",
+            "anthropic.claude-opus-5-5",
             "nova_micro",
             "nova_lite",
             "nova_pro",
@@ -2006,6 +2012,7 @@ if SHOW_AWS_BEDROCK_LLM_MODELS:
             "gpt_oss_20b_aws",
             "gpt_oss_120b_aws",
             "gemma_3_12b_it",
+            "gemma_3_27b_it",
             "ministral_3_14b_instruct",
         ]
     )
@@ -2032,8 +2039,6 @@ if SHOW_AZURE_LLM_MODELS:
 CHOSEN_INFERENCE_SERVER_PII_MODEL = ""
 inference_server_models = [
     "unnamed-inference-server-model",
-    "qwen_3_4b_it",
-    "qwen_3_4b_think",
     "gpt_oss_20b",
     "gemma_3_12b",
     "ministral_3_14b_it",

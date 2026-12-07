@@ -50,6 +50,8 @@ accelerate>=1.15.0,<2
 bitsandbytes>=0.50.2,<1
 sentencepiece>=0.2.2,<1
 optimum<=2.1.0
+tiktoken>=0.11.0,<1 # Required by transformers VLM modeling files (e.g. Qwen4)
+xgrammar>=0.1.0,<1 # Required by transformers VLM modeling files
 
 # --- Testing ---
 pytest<=9.0.3

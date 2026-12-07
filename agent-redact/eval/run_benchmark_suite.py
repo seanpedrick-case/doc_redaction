@@ -1132,6 +1132,8 @@ def _run_harness_surface(
 _SUITE_SUMMARY_METRIC_COLUMNS: tuple[str, ...] = (
     "workflow_incomplete",
     "overall_pass",
+    "hybrid_textract_bedrock_vlm",
+    "hybrid_ocr_confidence_threshold",
     "agent_llm_input_tokens",
     "agent_llm_output_tokens",
     "vlm_total_input_tokens",

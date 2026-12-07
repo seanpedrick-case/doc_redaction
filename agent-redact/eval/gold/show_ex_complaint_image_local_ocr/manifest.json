@@ -1,0 +1,18 @@
+{
+  "case_id": "show_ex_complaint_image_local_ocr",
+  "description": "Gradio SHOW_EXAMPLES: Image redaction with local OCR.",
+  "input_pdf": "doc_redaction/example_data/example_complaint_letter.jpg",
+  "derived_instructions_version": 1,
+  "eval_consumer": "app",
+  "source": "SHOW_EXAMPLES",
+  "app_example_label": "Image redaction with local OCR",
+  "text_extract_method_ui": "Local OCR model - PDFs without selectable text",
+  "pii_method": "Local",
+  "local_ocr_method": null,
+  "page_min": null,
+  "page_max": null,
+  "text_extraction_only": false,
+  "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
+  "input_pdf_sha256": "db33b67ebe685132a589593e4a3ca05f2dbce358b63de9142c2f2a36202e3f15",
+  "instructions_sha256": "0a2b9aea34cfefc016b757d25a5f79f48365a37c3fae3d8066fb9921576cd46b"
+}

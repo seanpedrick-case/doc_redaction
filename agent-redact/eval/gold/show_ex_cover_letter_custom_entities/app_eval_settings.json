@@ -1,0 +1,29 @@
+{
+  "chosen_redact_entities": [
+    "TITLES",
+    "PERSON",
+    "DATE_TIME"
+  ],
+  "chosen_redact_comprehend_entities": [
+    "TITLES",
+    "NAME",
+    "DATE_TIME"
+  ],
+  "chosen_llm_entities": [],
+  "deny_list": [],
+  "allow_list": [],
+  "text_extraction_method": "Local OCR model - PDFs without selectable text",
+  "pii_identification_method": "Local",
+  "page_min": 0,
+  "page_max": 0,
+  "text_extraction_only": false,
+  "handwrite_signature_checkbox": [],
+  "custom_llm_instructions": "",
+  "derived_instructions_version": 1,
+  "merged_entities": [
+    "DATE_TIME",
+    "NAME",
+    "PERSON",
+    "TITLES"
+  ]
+}
