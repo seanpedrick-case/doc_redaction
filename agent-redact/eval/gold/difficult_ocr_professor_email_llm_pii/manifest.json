@@ -1,0 +1,18 @@
+{
+  "case_id": "difficult_ocr_professor_email_llm_pii",
+  "description": "Gradio SHOW_DIFFICULT_OCR_EXAMPLES: Professor emails PDF with LLM PII + custom instructions.",
+  "input_pdf": "doc_redaction/example_data/example_of_emails_sent_to_a_professor_before_applying.pdf",
+  "derived_instructions_version": 1,
+  "eval_consumer": "app",
+  "source": "SHOW_DIFFICULT_OCR_EXAMPLES",
+  "app_example_label": "Example email LLM PII detection",
+  "text_extract_method_ui": "Local model - selectable text",
+  "pii_method": "Local transformers LLM",
+  "local_ocr_method": "paddle",
+  "page_min": null,
+  "page_max": null,
+  "text_extraction_only": false,
+  "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
+  "input_pdf_sha256": "ed0cd82b5b5826b851ca0e7c102d2d4d27580f7a90de4211a33178a6664d008d",
+  "instructions_sha256": "2f5aaf38d991593f948cc3c21cd9c1f86071af82ec00ffbe60c3c8c169934847"
+}

@@ -1,0 +1,18 @@
+{
+  "case_id": "difficult_ocr_baseline_easy_page",
+  "description": "Gradio SHOW_DIFFICULT_OCR_EXAMPLES: Baseline easy page, extract text only.",
+  "input_pdf": "doc_redaction/example_data/Partnership-Agreement-Toolkit_0_0.pdf",
+  "derived_instructions_version": 1,
+  "eval_consumer": "app",
+  "source": "SHOW_DIFFICULT_OCR_EXAMPLES",
+  "app_example_label": "Baseline 'easy' document page",
+  "text_extract_method_ui": "Local OCR model - PDFs without selectable text",
+  "pii_method": "Only extract text (no redaction)",
+  "local_ocr_method": "tesseract",
+  "page_min": 1,
+  "page_max": 1,
+  "text_extraction_only": true,
+  "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
+  "input_pdf_sha256": "0db46a784d7aaafb8d02acf8686523dd376400117d07926a5dcb51ceb69e3236",
+  "instructions_sha256": "647370d02892b175f7c08aee8f4b8ffb5abc94ff9b71885ca104f99a9b2b7823"
+}

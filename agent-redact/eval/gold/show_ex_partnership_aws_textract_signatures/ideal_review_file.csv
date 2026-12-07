@@ -1,0 +1,93 @@
+﻿image,page,label,color,xmin,ymin,xmax,ymax,id,text
+placeholder,1,ADDRESS,"(128, 128, 128)",0.5365,0.2276,0.5694,0.2388,placeholder,U.S .
+placeholder,1,ADDRESS,"(128, 128, 128)",0.1698,0.5085,0.2027,0.5197,placeholder,U.S .
+placeholder,1,ADDRESS,"(128, 128, 128)",0.5988,0.5242,0.6314,0.5358,placeholder,U.S .
+placeholder,1,ADDRESS,"(128, 128, 128)",0.8208,0.7985,0.8537,0.81,placeholder,U.S .
+placeholder,1,ADDRESS,"(128, 128, 128)",0.4333,0.8636,0.4659,0.8745,placeholder,U.S .
+placeholder,2,ADDRESS,"(128, 128, 128)",0.3541,0.1888,0.3871,0.2,placeholder,U.S .
+placeholder,2,ADDRESS,"(128, 128, 128)",0.7804,0.2052,0.8133,0.2164,placeholder,U.S .
+placeholder,2,ADDRESS,"(128, 128, 128)",0.4176,0.3573,0.4502,0.3685,placeholder,U.S .
+placeholder,3,PHONE,"(128, 128, 128)",0.7839,0.783,0.8486,0.797,placeholder,-202
+placeholder,3,PHONE,"(128, 128, 128)",0.1176,0.7994,0.1949,0.8106,placeholder,347-8630
+placeholder,3,EMAIL,"(128, 128, 128)",0.5784,0.783,0.61,0.797,placeholder,akaplan@sister-cities.org
+placeholder,4,ADDRESS,"(128, 128, 128)",0.5192,0.2897,0.7043,0.3127,placeholder,أبوظبي بلدية دائرة
+placeholder,4,ADDRESS,"(128, 128, 128)",0.3773,0.3176,0.4573,0.333,placeholder,ABU DHABI
+placeholder,4,ADDRESS,"(128, 128, 128)",0.492,0.4333,0.631,0.4473,placeholder,ABU DHABI
+placeholder,4,ADDRESS,"(128, 128, 128)",0.492,0.4333,0.7125,0.4473,placeholder,ABU DHABI (U.A.E)
+placeholder,4,ADDRESS,"(128, 128, 128)",0.631,0.4333,0.7125,0.4473,placeholder,U.A.E
+placeholder,4,ADDRESS,"(128, 128, 128)",0.3863,0.4721,0.598,0.4864,placeholder,"HOUSTON, TEXAS"
+placeholder,4,ADDRESS,"(128, 128, 128)",0.3863,0.4721,0.6843,0.4864,placeholder,"HOUSTON, TEXAS (U.S.A)"
+placeholder,4,ADDRESS,"(128, 128, 128)",0.598,0.4721,0.6843,0.4864,placeholder,U.S.A
+placeholder,4,ADDRESS,"(128, 128, 128)",0.3933,0.5403,0.5741,0.5497,placeholder,United States of America
+placeholder,4,ADDRESS,"(128, 128, 128)",0.54,0.5536,0.6365,0.5633,placeholder,United States
+placeholder,4,ADDRESS,"(128, 128, 128)",0.5353,0.5948,0.6153,0.6042,placeholder,Abu Dhabi
+placeholder,4,ADDRESS,"(128, 128, 128)",0.6525,0.5952,0.7145,0.6058,placeholder,Houston
+placeholder,4,ADDRESS,"(128, 128, 128)",0.3384,0.6503,0.4004,0.6609,placeholder,Houston
+placeholder,4,ADDRESS,"(128, 128, 128)",0.2224,0.6506,0.3016,0.66,placeholder,Abu Dhabi
+placeholder,4,ADDRESS,"(128, 128, 128)",0.3031,0.6921,0.3635,0.7012,placeholder,Houston
+placeholder,4,SIGNATURE,"(128, 128, 128)",0.6863,0.75,0.9059,0.7967,placeholder,SIGNATURE
+placeholder,4,SIGNATURE,"(128, 128, 128)",0.3431,0.7679,0.4306,0.8003,placeholder,SIGNATURE
+placeholder,4,NAME,"(128, 128, 128)",0.7302,0.8064,0.849,0.8173,placeholder,Lee P.Brown
+placeholder,4,NAME,"(128, 128, 128)",0.2467,0.807,0.6129,0.8179,placeholder,Sheikh Mohammed bin Butti AI Hamed
+placeholder,4,ADDRESS,"(128, 128, 128)",0.7941,0.8239,0.871,0.8339,placeholder,Houston
+placeholder,4,ADDRESS,"(128, 128, 128)",0.3678,0.8245,0.4651,0.8348,placeholder,Abu Dhabi
+placeholder,5,ADDRESS,"(128, 128, 128)",0.5784,0.2624,0.68,0.2718,placeholder,NEW YORK
+placeholder,5,ADDRESS,"(128, 128, 128)",0.4616,0.2933,0.658,0.3033,placeholder,"NEW YORK , N.Y . 10007"
+placeholder,5,ADDRESS,"(128, 128, 128)",0.3145,0.3564,0.5733,0.3679,placeholder,NEW YORK CITY-LONDON
+placeholder,5,ADDRESS,"(128, 128, 128)",0.4918,0.4024,0.6137,0.4158,placeholder,New York City
+placeholder,5,ADDRESS,"(128, 128, 128)",0.6518,0.4027,0.7133,0.4133,placeholder,London
+placeholder,5,ADDRESS,"(128, 128, 128)",0.7569,0.4806,0.8804,0.4942,placeholder,New York City
+placeholder,5,ADDRESS,"(128, 128, 128)",0.6565,0.4812,0.7188,0.4918,placeholder,London
+placeholder,5,ADDRESS,"(128, 128, 128)",0.709,0.6397,0.8333,0.653,placeholder,New York City
+placeholder,5,ADDRESS,"(128, 128, 128)",0.6094,0.6403,0.671,0.6512,placeholder,London
+placeholder,5,ADDRESS,"(128, 128, 128)",0.6682,0.7033,0.7518,0.7142,placeholder,New York
+placeholder,5,ADDRESS,"(128, 128, 128)",0.1996,0.7209,0.262,0.7315,placeholder,London
+placeholder,5,SIGNATURE,"(128, 128, 128)",0.1765,0.7948,0.4667,0.9036,placeholder,SIGNATURE
+placeholder,5,SIGNATURE,"(128, 128, 128)",0.6376,0.8155,0.8918,0.9248,placeholder,SIGNATURE
+placeholder,5,NAME,"(128, 128, 128)",0.2588,0.8782,0.4235,0.8924,placeholder,Rudolph W . Giuliani
+placeholder,5,NAME,"(128, 128, 128)",0.6388,0.8779,0.7055,0.8891,placeholder,Ken Livingstone
+placeholder,5,ADDRESS,"(128, 128, 128)",0.7024,0.9094,0.7643,0.9203,placeholder,London
+placeholder,5,ADDRESS,"(128, 128, 128)",0.2882,0.9097,0.4098,0.9233,placeholder,New York City
+placeholder,6,ADDRESS,"(128, 128, 128)",0.558,0.2039,0.8663,0.2597,placeholder,Long Beach
+placeholder,6,ADDRESS,"(128, 128, 128)",0.5525,0.2579,0.689,0.2915,placeholder,California
+placeholder,6,ADDRESS,"(128, 128, 128)",0.4847,0.3794,0.6329,0.3958,placeholder,Long Beach
+placeholder,6,ADDRESS,"(128, 128, 128)",0.4012,0.3982,0.6122,0.4142,placeholder,"California , USA"
+placeholder,6,ADDRESS,"(128, 128, 128)",0.4271,0.4297,0.6918,0.4421,placeholder,San Pablo de Manta
+placeholder,6,ADDRESS,"(128, 128, 128)",0.3482,0.4485,0.6655,0.4633,placeholder,"Ecuador , South America"
+placeholder,6,ADDRESS,"(128, 128, 128)",0.7255,0.4827,0.7996,0.4942,placeholder,"Long Beach ,"
+placeholder,6,ADDRESS,"(128, 128, 128)",0.2188,0.4936,0.3184,0.5039,placeholder,"California , USA"
+placeholder,6,ADDRESS,"(128, 128, 128)",0.4263,0.4936,0.7125,0.5036,placeholder,"San Pablo de Manta , Ecuador , South America"
+placeholder,6,ADDRESS,"(128, 128, 128)",0.4725,0.5442,0.5937,0.5542,placeholder,San Pablo de Manta
+placeholder,6,ADDRESS,"(128, 128, 128)",0.2965,0.5448,0.3663,0.5561,placeholder,Long Beach
+placeholder,6,ADDRESS,"(128, 128, 128)",0.5643,0.6555,0.7455,0.6676,placeholder,"Long Beach , California , USA"
+placeholder,6,ADDRESS,"(128, 128, 128)",0.2784,0.6661,0.5545,0.6764,placeholder,"San Pablo de Manita , Ecuador , South America"
+placeholder,6,SIGNATURE,"(128, 128, 128)",0.5522,0.6985,0.7333,0.7573,placeholder,SIGNATURE
+placeholder,6,NAME,"(128, 128, 128)",0.5886,0.7376,0.7075,0.7497,placeholder,Beverly O'Neill
+placeholder,6,ADDRESS,"(128, 128, 128)",0.6643,0.7518,0.7545,0.7648,placeholder,Long Beach
+placeholder,6,ADDRESS,"(128, 128, 128)",0.5839,0.7667,0.7086,0.7788,placeholder,"California , USA"
+placeholder,6,SIGNATURE,"(128, 128, 128)",0.4871,0.7715,0.731,0.8391,placeholder,SIGNATURE
+placeholder,6,NAME,"(128, 128, 128)",0.5608,0.8255,0.771,0.8388,placeholder,Jorge O . Zambrano Cedeño
+placeholder,6,ADDRESS,"(128, 128, 128)",0.6255,0.8403,0.7835,0.8503,placeholder,San Pablo de Manta
+placeholder,6,ADDRESS,"(128, 128, 128)",0.5529,0.8548,0.7404,0.8664,placeholder,"Ecuador , South America"
+placeholder,7,NAME,"(128, 128, 128)",0.5573,0.2158,0.7333,0.2267,placeholder,RICHARD M . DALEY
+placeholder,7,ADDRESS,"(128, 128, 128)",0.5761,0.2318,0.6596,0.243,placeholder,CHICAGO
+placeholder,7,NAME,"(128, 128, 128)",0.5635,0.2618,0.7259,0.2727,placeholder,ZHANG RONGMAO
+placeholder,7,ADDRESS,"(128, 128, 128)",0.5671,0.2742,0.6671,0.2855,placeholder,SHENYANG
+placeholder,7,ADDRESS,"(128, 128, 128)",0.5278,0.3806,0.589,0.3945,placeholder,Chicago
+placeholder,7,ADDRESS,"(128, 128, 128)",0.6298,0.3812,0.7031,0.3945,placeholder,Shenyang
+placeholder,7,NAME,"(128, 128, 128)",0.738,0.4118,0.8655,0.4248,placeholder,Zhang Rongmao
+placeholder,7,NAME,"(128, 128, 128)",0.2,0.4121,0.3369,0.4245,placeholder,Richard M . Daley
+placeholder,7,ADDRESS,"(128, 128, 128)",0.5161,0.4127,0.5776,0.4261,placeholder,Chicago
+placeholder,7,ADDRESS,"(128, 128, 128)",0.3039,0.4282,0.3773,0.4415,placeholder,Shenyang
+placeholder,7,ADDRESS,"(128, 128, 128)",0.698,0.4442,0.7714,0.4573,placeholder,Shenyang
+placeholder,7,ADDRESS,"(128, 128, 128)",0.5173,0.4445,0.578,0.4582,placeholder,Chicago
+placeholder,7,ADDRESS,"(128, 128, 128)",0.3549,0.4748,0.4165,0.4891,placeholder,Chicago
+placeholder,7,ADDRESS,"(128, 128, 128)",0.5573,0.4758,0.6314,0.4897,placeholder,Shenyang
+placeholder,7,ADDRESS,"(128, 128, 128)",0.4082,0.5548,0.4702,0.5685,placeholder,Chicago
+placeholder,7,ADDRESS,"(128, 128, 128)",0.509,0.5555,0.5839,0.5685,placeholder,Shenyang
+placeholder,7,SIGNATURE,"(128, 128, 128)",0.5929,0.7485,0.8149,0.8155,placeholder,SIGNATURE
+placeholder,7,SIGNATURE,"(128, 128, 128)",0.1549,0.7536,0.5271,0.847,placeholder,SIGNATURE
+placeholder,7,NAME,"(128, 128, 128)",0.7318,0.82,0.8776,0.8315,placeholder,ZHANG RONGMAO
+placeholder,7,NAME,"(128, 128, 128)",0.3404,0.8221,0.502,0.8318,placeholder,RICHARD M . DALEY
+placeholder,7,ADDRESS,"(128, 128, 128)",0.6769,0.8361,0.7663,0.8461,placeholder,SHENYANG
+placeholder,7,ADDRESS,"(128, 128, 128)",0.2871,0.8364,0.3612,0.8464,placeholder,CHICAGO

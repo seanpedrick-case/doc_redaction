@@ -1,0 +1,10 @@
+{
+  "case_id": "example_graduate_cover_letter_agentic",
+  "description": "Example cover letter PDF file for evaluating agentic redaction tasks.",
+  "input_pdf": "doc_redaction/example_data/graduate-job-example-cover-letter.pdf",
+  "ocr_method": "AWS Textract",
+  "pii_method": "AWS Comprehend",
+  "notes": "Gold files produced from previous redaction runs and human review.",
+  "input_pdf_sha256": "71CC851D41F80DD8B045AF32657B76BF85DD8F72D39AE08FA43DC7A78256FE35",
+  "instructions_sha256": "4565797E2DF58ECC6DF30D6F58D8C31DD56B30D2203EA9B3450BE430088D122E"
+}

@@ -1,0 +1,40 @@
+{
+  "chosen_redact_entities": [
+    "TITLES",
+    "PERSON",
+    "PHONE_NUMBER",
+    "EMAIL_ADDRESS",
+    "STREETNAME",
+    "UKPOSTCODE",
+    "CUSTOM"
+  ],
+  "chosen_redact_comprehend_entities": [],
+  "chosen_llm_entities": [
+    "EMAIL_ADDRESS",
+    "STREET_ADDRESS",
+    "PERSON_NAME",
+    "PHONE_NUMBER",
+    "CUSTOM"
+  ],
+  "deny_list": [],
+  "allow_list": [],
+  "text_extraction_method": "Local OCR model - PDFs without selectable text",
+  "pii_identification_method": "Only extract text (no redaction)",
+  "page_min": 1,
+  "page_max": 1,
+  "text_extraction_only": true,
+  "handwrite_signature_checkbox": [],
+  "custom_llm_instructions": "",
+  "derived_instructions_version": 1,
+  "merged_entities": [
+    "CUSTOM",
+    "EMAIL_ADDRESS",
+    "PERSON",
+    "PERSON_NAME",
+    "PHONE_NUMBER",
+    "STREET_ADDRESS",
+    "STREETNAME",
+    "TITLES",
+    "UKPOSTCODE"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "tools": [
+    "list_workspace_files",
+    "doc_redact",
+    "write_workspace_text",
+    "run_workspace_python_script",
+    "verify_coverage",
+    "review_apply"
+  ],
+  "allow_extra_tools": true,
+  "notes": "LangGraph Pass 1 for example_emails_to_professor_agentic (see redaction_langgraph/graph.py). User rules need CSV edits after doc_redact: typically one fix script (write_workspace_text + run_workspace_python_script). verify_coverage runs pre-apply on the review CSV until pass_strict; review_apply once; optional second verify_coverage on *_redacted.pdf (extra verify calls are OK). Common extras: read_workspace_text, repeated verify_coverage, request_clarification. approve_review_apply only when LANGGRAPH_REQUIRE_REVIEW_APPROVAL=true. ToolCorrectness checks that each listed tool appears at least once (order not strict)."
+}

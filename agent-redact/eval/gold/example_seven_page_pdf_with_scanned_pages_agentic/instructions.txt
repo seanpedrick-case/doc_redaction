@@ -1,0 +1,4 @@
+- Redact all names, place names (apart from country names), emails and phone numbers
+- All signatures should be redacted
+- All mentions of London, and 'Sister City' should be redacted
+- All redactions for Rudy Giuliani should be removed

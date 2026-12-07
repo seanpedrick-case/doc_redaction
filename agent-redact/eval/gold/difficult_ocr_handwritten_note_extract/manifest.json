@@ -1,0 +1,18 @@
+{
+  "case_id": "difficult_ocr_handwritten_note_extract",
+  "description": "Gradio SHOW_DIFFICULT_OCR_EXAMPLES: Handwritten note, extract text only, VLM OCR.",
+  "input_pdf": "doc_redaction/example_data/Difficult handwritten note.jpg",
+  "derived_instructions_version": 1,
+  "eval_consumer": "app",
+  "source": "SHOW_DIFFICULT_OCR_EXAMPLES",
+  "app_example_label": "Unclear text on handwritten note",
+  "text_extract_method_ui": "Local OCR model - PDFs without selectable text",
+  "pii_method": "Only extract text (no redaction)",
+  "local_ocr_method": "vlm",
+  "page_min": null,
+  "page_max": null,
+  "text_extraction_only": true,
+  "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
+  "input_pdf_sha256": "28896bfa4c4d6ef48222a285c02529dc8967d15d799df5c4b4cf0f62224e7b6c",
+  "instructions_sha256": "7bb50bad62d8a4915dda57b13b3f91e87e77671dab99cd352e9e96bacd1e1a94"
+}

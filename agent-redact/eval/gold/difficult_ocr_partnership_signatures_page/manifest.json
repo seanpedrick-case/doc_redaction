@@ -1,0 +1,18 @@
+{
+  "case_id": "difficult_ocr_partnership_signatures_page",
+  "description": "Gradio SHOW_DIFFICULT_OCR_EXAMPLES: Scanned page with signatures (hybrid OCR + CUSTOM_VLM_SIGNATURE).",
+  "input_pdf": "doc_redaction/example_data/Partnership-Agreement-Toolkit_0_0.pdf",
+  "derived_instructions_version": 1,
+  "eval_consumer": "app",
+  "source": "SHOW_DIFFICULT_OCR_EXAMPLES",
+  "app_example_label": "Scanned document page with signatures",
+  "text_extract_method_ui": "Local OCR model - PDFs without selectable text",
+  "pii_method": "Local",
+  "local_ocr_method": "hybrid-paddle-vlm",
+  "page_min": 6,
+  "page_max": 6,
+  "text_extraction_only": false,
+  "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
+  "input_pdf_sha256": "0db46a784d7aaafb8d02acf8686523dd376400117d07926a5dcb51ceb69e3236",
+  "instructions_sha256": "93c51561799c4b3e82ffd5fb9146b44d0ca1be4f9eeef09ad77b5156feb6715a"
+}

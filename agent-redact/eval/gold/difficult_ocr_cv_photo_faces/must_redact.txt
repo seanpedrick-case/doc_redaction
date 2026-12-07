@@ -1,0 +1,7 @@
+# Partial scaffold from app.py example settings — tune after a blessed run.
+# Lines are regex patterns for verify_redaction_coverage (OCR word match).
+# --- entity heuristics (incomplete) ---
+@
+\+?\d
+\d{5}
+(?i)[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}

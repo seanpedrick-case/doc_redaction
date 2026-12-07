@@ -1,0 +1,3 @@
+- Redact any names and titles, apart from Mr Wilson
+- Redact any organisation names
+- Redact any place names
