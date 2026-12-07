@@ -75,6 +75,8 @@ RUN if [ "$INSTALL_VLM" = "True" ] && [ "$TORCH_GPU_ENABLED" = "False" ]; then \
     "accelerate>=1.15.0,<2" \
     "bitsandbytes>=0.50.2,<1" \
     "sentencepiece>=0.2.2,<1" \
+    "tiktoken>=0.11.0,<1" \
+    "xgrammar>=0.1.0,<1" \
     --extra-index-url https://download.pytorch.org/whl/cpu; \
 elif [ "$INSTALL_VLM" = "True" ] && [ "$TORCH_GPU_ENABLED" = "True" ]; then \
     pip install --verbose --no-cache-dir --target=/install \
@@ -85,7 +87,9 @@ elif [ "$INSTALL_VLM" = "True" ] && [ "$TORCH_GPU_ENABLED" = "True" ]; then \
         "transformers>=5.19.0,<6" \
         "accelerate>=1.15.0,<2" \
         "bitsandbytes>=0.50.2,<1" \
-        "sentencepiece>=0.2.2,<1" && \
+        "sentencepiece>=0.2.2,<1" \
+        "tiktoken>=0.11.0,<1" \
+        "xgrammar>=0.1.0,<1" && \
     pip install --verbose --no-cache-dir --target=/install "optimum>=2.3.0,<3"; \
 fi
 
