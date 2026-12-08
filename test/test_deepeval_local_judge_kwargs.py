@@ -10,10 +10,23 @@ _EVAL = Path(__file__).resolve().parents[1] / "agent-redact" / "eval"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
+import pytest  # noqa: E402
 from deepeval_metrics import (  # noqa: E402
     _deepeval_judge_model,
     _local_judge_generation_kwargs,
 )
+
+
+def _skip_without_deepeval_models():
+    """Judge-construction tests need deepeval's model classes (not in the
+    lightweight CI env, where ``_deepeval_judge_model`` returns None)."""
+    pytest.importorskip("deepeval")
+    models = pytest.importorskip("deepeval.models")
+    if not hasattr(models, "OpenAIModel"):
+        pytest.skip(
+            "deepeval.models.OpenAIModel not available in this deepeval version"
+        )
+
 
 _ENV_KEYS = (
     "USE_BEDROCK_JUDGE",
@@ -85,6 +98,7 @@ def test_kwargs_are_accepted_by_openai_sdk_create(monkeypatch):
 
 
 def test_openai_compatible_judge_carries_kwargs(monkeypatch):
+    _skip_without_deepeval_models()
     _clear_env(monkeypatch)
     monkeypatch.setenv("USE_OPENAI_MODEL", "1")
     monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8006/v1")
@@ -98,6 +112,7 @@ def test_openai_compatible_judge_carries_kwargs(monkeypatch):
 
 
 def test_local_model_judge_carries_kwargs(monkeypatch):
+    _skip_without_deepeval_models()
     _clear_env(monkeypatch)
     monkeypatch.setenv("USE_LOCAL_MODEL", "1")
     monkeypatch.setenv("LOCAL_MODEL_BASE_URL", "http://localhost:8006/v1")
@@ -110,6 +125,7 @@ def test_local_model_judge_carries_kwargs(monkeypatch):
 
 
 def test_local_judge_ignores_proxy_env_by_default(monkeypatch):
+    _skip_without_deepeval_models()
     _clear_env(monkeypatch)
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # dead proxy
     monkeypatch.setenv("USE_OPENAI_MODEL", "1")
@@ -123,6 +139,7 @@ def test_local_judge_ignores_proxy_env_by_default(monkeypatch):
 
 
 def test_local_judge_trust_env_opt_in(monkeypatch):
+    _skip_without_deepeval_models()
     _clear_env(monkeypatch)
     monkeypatch.setenv("DEEPEVAL_LOCAL_TRUST_ENV", "1")
     monkeypatch.setenv("USE_OPENAI_MODEL", "1")
@@ -132,3 +149,16 @@ def test_local_judge_trust_env_opt_in(monkeypatch):
     judge = _deepeval_judge_model()
     assert judge.load_model(async_mode=False)._client.trust_env is True
     assert judge.load_model(async_mode=True)._client.trust_env is True
+
+
+def test_judge_none_gracefully_when_deepeval_models_missing(monkeypatch):
+    """Without deepeval.models (lightweight CI), the judge is None, not an error."""
+    import sys
+
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "local")
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
+    monkeypatch.setitem(sys.modules, "deepeval.models", None)
+    assert _deepeval_judge_model() is None
