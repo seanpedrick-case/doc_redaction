@@ -9,9 +9,8 @@ import re
 import shutil
 import stat
 import subprocess
-from pathlib import Path
-
 import tomllib
+from pathlib import Path
 
 _COPY_IGNORE = shutil.ignore_patterns(
     "__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache"

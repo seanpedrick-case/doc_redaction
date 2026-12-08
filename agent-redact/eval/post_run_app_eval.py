@@ -96,11 +96,14 @@ def run_app_deterministic_gates(
     """Full gates when review exists; OCR-only path for extract-text-only."""
     review = run_dir / "agent_review_file.csv"
     if review.is_file() and not text_extraction_only:
+        # The main/app surface is not agentic: tool_args.json here is synthetic,
+        # so the policy-extraction compare (gold lists vs observed tool-call
+        # lists) has no real observations and would spuriously score 0.0.
         return run_deterministic_gates(
             run_dir,
             gold_case_dir,
             require_pass_strict=False,
-            compare_extraction=True,
+            compare_extraction=False,
         )
 
     from compare_ocr_words_csvs import compare_ocr_gold_for_run
@@ -168,6 +171,12 @@ def score_app_post_run_metrics(
         _skipped(
             "tool_correctness",
             "Main app eval does not score tool correctness.",
+        )
+    )
+    results.append(
+        _skipped(
+            "policy_extraction",
+            "Main app surface has no tool calls; extraction compare is agentic-only.",
         )
     )
 

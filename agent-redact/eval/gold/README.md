@@ -22,6 +22,15 @@ gold/<case_id>/
   app_eval_settings.json    # main-app benchmark: entities, deny/allow, text_extraction_method, pii_identification_method, pii_llm_model (LLM-route PII model), chosen_local_ocr_model, chosen_ocr_model (VLM / inference-server / hybrid second-pass model, e.g. hybrid-paddle-vlm, hybrid-paddle-inference-server), app_config_path (optional)
 ```
 
+## Benchmark surfaces: the folder-name suffix decides
+
+`run_benchmark_suite.py` assigns cases to surfaces **purely by folder name** (no env var; the suffix is `AGENTIC_CASE_SUFFIX = "_agentic"` in [`../benchmark_cases.py`](../benchmark_cases.py)):
+
+- `<case_id>_agentic` → runs on the **agent** and **harness** surfaces only (needs `instructions.txt` + input PDF + `ideal_review_file.csv`); the **main** surface skips it.
+- any other name → runs on the **main** surface only (needs input PDF + `ideal_review_file.csv` + `app_eval_settings.json`); agent/harness skip it.
+
+So rename a folder to end in `_agentic` to move it to the agentic legs. Verify with `python agent-redact/eval/run_benchmark_suite.py --list-cases` (prints `agentic=` and per-surface readiness) or `--audit-only` for [`BENCHMARK_GOLD_AUDIT.md`](BENCHMARK_GOLD_AUDIT.md). Which surfaces actually execute is then chosen with `--surfaces agent,main,harness` (default `agent,main`). Details: [../README.md](../README.md) §"Standardized benchmark suite".
+
 **Gold phrase lists** (`must_redact.txt`, etc.) serve two roles:
 
 1. **Application** — [`run_policy_gate.py`](../run_policy_gate.py) scores the agent review CSV against these lists.  

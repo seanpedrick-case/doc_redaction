@@ -46,7 +46,7 @@ def test_env_default_prefers_pristine_env_then_env_file(monkeypatch) -> None:
     monkeypatch.setattr(
         rbs,
         "_env_file_values",
-        lambda: {"BENCHMARK_OCR_METHOD": "from-file", "OTHER_VAR": "file-only"},
+        lambda **_: {"BENCHMARK_OCR_METHOD": "from-file", "OTHER_VAR": "file-only"},
     )
     assert (
         _env_default("BENCHMARK_OCR_METHOD", "DEFAULT_TEXT_EXTRACTION_MODEL")
@@ -65,7 +65,7 @@ def test_parser_stack_flags_fall_back_to_env(monkeypatch) -> None:
     monkeypatch.setattr(
         rbs,
         "_env_file_values",
-        lambda: {"DEFAULT_TEXT_EXTRACTION_MODEL": "Local model - selectable text"},
+        lambda **_: {"DEFAULT_TEXT_EXTRACTION_MODEL": "Local model - selectable text"},
     )
     args = rbs._build_parser().parse_args([])
     assert args.chosen_local_ocr_model == "paddle"  # BENCHMARK_* env var
@@ -84,7 +84,7 @@ def test_gradio_url_flag_and_env_override(monkeypatch) -> None:
     monkeypatch.setattr(
         rbs,
         "_env_file_values",
-        lambda: {"DOC_REDACTION_GRADIO_URL": "http://env-file:7860"},
+        lambda **_: {"DOC_REDACTION_GRADIO_URL": "http://env-file:7860"},
     )
     # env-file fallback becomes the flag default
     args = rbs._build_parser().parse_args([])
@@ -110,7 +110,7 @@ def test_llm_base_url_flag_and_env_override(monkeypatch) -> None:
     monkeypatch.setattr(
         rbs,
         "_env_file_values",
-        lambda: {"AGENT_LLAMA_BASE_URL": "http://agent-env:8080/v1"},
+        lambda **_: {"AGENT_LLAMA_BASE_URL": "http://agent-env:8080/v1"},
     )
     # env-file fallback becomes the flag default
     args = rbs._build_parser().parse_args([])
@@ -140,7 +140,7 @@ def test_parser_records_explicit_flags(monkeypatch) -> None:
     monkeypatch.setattr(
         rbs,
         "_env_file_values",
-        lambda: {
+        lambda **_: {
             "DEFAULT_TEXT_EXTRACTION_MODEL": "Local model - selectable text",
             "DEFAULT_LOCAL_OCR_MODEL": "paddle",
         },
@@ -191,7 +191,7 @@ def test_main_fails_fast_on_unreachable_llm_base_url(monkeypatch, capsys) -> Non
     import run_benchmark_suite as rbs
 
     monkeypatch.setattr(rbs, "_PRISTINE_ENV", {})
-    monkeypatch.setattr(rbs, "_env_file_values", lambda: {})
+    monkeypatch.setattr(rbs, "_env_file_values", lambda **_: {})
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     closed_port = probe.getsockname()[1]
@@ -205,7 +205,7 @@ def test_main_fails_fast_on_unresolvable_llm_base_url(monkeypatch, capsys) -> No
     import run_benchmark_suite as rbs
 
     monkeypatch.setattr(rbs, "_PRISTINE_ENV", {})
-    monkeypatch.setattr(rbs, "_env_file_values", lambda: {})
+    monkeypatch.setattr(rbs, "_env_file_values", lambda **_: {})
     rc = rbs.main(["--llm-base-url", "http://nonexistent-host.invalid:8080/v1"])
     assert rc == 2
     assert "does not resolve" in capsys.readouterr().err
@@ -292,7 +292,7 @@ def test_main_applies_vlm_endpoint_env(monkeypatch) -> None:
     import run_benchmark_suite as rbs
 
     monkeypatch.setattr(rbs, "_PRISTINE_ENV", {})
-    monkeypatch.setattr(rbs, "_env_file_values", lambda: {})
+    monkeypatch.setattr(rbs, "_env_file_values", lambda **_: {})
     monkeypatch.setattr(rbs, "_validate_llm_base_url", lambda url, **kw: None)
     for key in (
         "INFERENCE_SERVER_API_URL",
@@ -344,7 +344,7 @@ def test_main_explicit_llm_base_url_forces_openai_base_url(monkeypatch) -> None:
     import run_benchmark_suite as rbs
 
     monkeypatch.setattr(rbs, "_PRISTINE_ENV", {})
-    monkeypatch.setattr(rbs, "_env_file_values", lambda: {})
+    monkeypatch.setattr(rbs, "_env_file_values", lambda **_: {})
     monkeypatch.setattr(rbs, "_validate_llm_base_url", lambda url, **kw: None)
     # stale value from shell/config must be overridden by an explicit flag
     monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")

@@ -15,7 +15,7 @@ import statistics
 import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -80,18 +80,24 @@ def _agent_config_env_file() -> Path:
     return config_dir / "agent.env"
 
 
-def _env_file_values() -> dict[str, str]:
+def _env_file_values(*, include_agent_env: bool = True) -> dict[str, str]:
     """
     Values from the config env files: the app config file (APP_CONFIG_PATH or
     config/app_config.env) first, then config/agent.env (legacy pi_agent.env) as a
     lower-priority layer for agent-side variables like DOC_REDACTION_GRADIO_URL.
+    ``include_agent_env=False`` drops the agent.env layer entirely — used when the
+    selected surfaces are main-only, so agent-side defaults (e.g.
+    AGENT_LLAMA_BASE_URL) never leak into a run that will not use the agent LLM.
     """
     try:
         from dotenv import dotenv_values
     except ImportError:
         return {}
+    paths = [_app_config_env_file()]
+    if include_agent_env:
+        paths.append(_agent_config_env_file())
     values: dict[str, str] = {}
-    for path in (_app_config_env_file(), _agent_config_env_file()):
+    for path in paths:
         try:
             if not path.is_file():
                 continue
@@ -103,19 +109,19 @@ def _env_file_values() -> dict[str, str]:
     return values
 
 
-def _env_default(*names: str) -> str | None:
+def _env_default(*names: str, include_agent_env: bool = True) -> str | None:
     """
     Fallback value for a CLI flag: the first non-empty of ``names`` found in the
     real process environment (snapshot taken before project imports), then in the
-    config env files (app config, then agent.env). Returns None when unset, so
-    per-case gold settings stay in charge unless the user explicitly sets a flag
-    or env var.
+    config env files (app config, then agent.env unless ``include_agent_env`` is
+    False). Returns None when unset, so per-case gold settings stay in charge
+    unless the user explicitly sets a flag or env var.
     """
     for name in names:
         value = (_PRISTINE_ENV.get(name) or "").strip()
         if value:
             return value
-    file_values = _env_file_values()
+    file_values = _env_file_values(include_agent_env=include_agent_env)
     for name in names:
         value = (file_values.get(name) or "").strip()
         if value:
@@ -580,11 +586,40 @@ def _find_case_eval_summary(
     return None
 
 
+def _parse_pii_method_by_case(pairs: list[str] | None) -> dict[str, str]:
+    """Parse repeatable ``--pii-method-case CASE=PII_METHOD`` values into a dict."""
+    mapping: dict[str, str] = {}
+    for raw in pairs or []:
+        case, sep, method = raw.partition("=")
+        case = case.strip()
+        method = method.strip()
+        if not sep or not case or not method:
+            raise ValueError(
+                f"Invalid --pii-method-case {raw!r}; expected CASE=PII_METHOD "
+                "e.g. --pii-method-case difficult_ocr_professor_email_llm_pii='LLM (AWS Bedrock)'"
+            )
+        mapping[case] = method
+    return mapping
+
+
+def _apply_per_case_pii_method(
+    settings: Any,
+    case_name: str,
+    pii_method_by_case: dict[str, str] | None,
+) -> Any:
+    """Per-case PII method wins over the suite-wide --pii-method for this case."""
+    method = (pii_method_by_case or {}).get(case_name)
+    if not method:
+        return settings
+    return replace(settings, pii_identification_method=method)
+
+
 def _run_main_surface(
     case_dir: Path,
     suite_id: str,
     runs_root: Path,
     overrides: BenchmarkStackOverrides | None = None,
+    pii_method_by_case: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Redact via CLI then score with app post-run eval."""
     readiness = case_readiness(case_dir)
@@ -609,6 +644,7 @@ def _run_main_surface(
     settings = apply_benchmark_overrides(
         settings_from_json(str(settings_path)), overrides
     )
+    settings = _apply_per_case_pii_method(settings, case_dir.name, pii_method_by_case)
     pdf_path = resolve_gold_case_pdf(case_dir)
     out_dir = runs_root / "main" / case_dir.name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1450,6 +1486,7 @@ def run_benchmark_suite(
     fail_on_qa: bool,
     case_filter: str | None,
     stack_overrides: BenchmarkStackOverrides | None = None,
+    pii_method_by_case: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], int]:
     _apply_agent_env_for_agentic_surfaces(surfaces)
     git_commit = _git_commit_short()
@@ -1509,6 +1546,7 @@ def run_benchmark_suite(
         "surfaces": sorted(surfaces),
         "orchestrator": orchestrator,
         "stack_overrides": asdict(stack_overrides) if stack_overrides else {},
+        "pii_method_by_case": dict(pii_method_by_case or {}),
         "doc_redaction_gradio_url": (
             os.environ.get("DOC_REDACTION_GRADIO_URL") or ""
         ).strip()
@@ -1574,7 +1612,9 @@ def run_benchmark_suite(
 
         if "main" in surfaces:
             t0 = time.perf_counter()
-            main_rec = _run_main_surface(case_dir, suite_id, runs_root, stack_overrides)
+            main_rec = _run_main_surface(
+                case_dir, suite_id, runs_root, stack_overrides, pii_method_by_case
+            )
             main_rec["duration_s"] = round(time.perf_counter() - t0, 3)
             case_report["surfaces"]["main"] = main_rec
             max_technical, any_qa_fail = _accumulate_surface_outcome(
@@ -1683,7 +1723,10 @@ class _RecordExplicitFlag(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
+    # include_agent_env=False (main-only surfaces): config/agent.env is not
+    # consulted for flag defaults, so agent-side values like
+    # AGENT_LLAMA_BASE_URL cannot leak into a run that never uses the agent LLM.
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--gold-root",
@@ -1701,23 +1744,39 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--orchestrator",
         choices=("langgraph", "pi", "both"),
-        default=_env_default("BENCHMARK_ORCHESTRATOR", "AGENT_ORCHESTRATOR")
+        default=_env_default(
+            "BENCHMARK_ORCHESTRATOR",
+            "AGENT_ORCHESTRATOR",
+            include_agent_env=include_agent_env,
+        )
         or "langgraph",
         help="Agent orchestrator (default: $BENCHMARK_ORCHESTRATOR / $AGENT_ORCHESTRATOR / langgraph).",
     )
     p.add_argument(
         "--provider",
-        default=_env_default("BENCHMARK_PROVIDER", "AGENT_DEFAULT_PROVIDER"),
+        default=_env_default(
+            "BENCHMARK_PROVIDER",
+            "AGENT_DEFAULT_PROVIDER",
+            include_agent_env=include_agent_env,
+        ),
         help="Agent LLM provider (default: $BENCHMARK_PROVIDER / $AGENT_DEFAULT_PROVIDER).",
     )
     p.add_argument(
         "--model",
-        default=_env_default("BENCHMARK_MODEL", "AGENT_DEFAULT_MODEL"),
+        default=_env_default(
+            "BENCHMARK_MODEL",
+            "AGENT_DEFAULT_MODEL",
+            include_agent_env=include_agent_env,
+        ),
         help="Agent LLM model (default: $BENCHMARK_MODEL / $AGENT_DEFAULT_MODEL).",
     )
     p.add_argument(
         "--gradio-url",
-        default=_env_default("BENCHMARK_GRADIO_URL", "DOC_REDACTION_GRADIO_URL"),
+        default=_env_default(
+            "BENCHMARK_GRADIO_URL",
+            "DOC_REDACTION_GRADIO_URL",
+            include_agent_env=include_agent_env,
+        ),
         help="URL of the running main doc_redaction app that the agent surface drives "
         "via gradio_client (sets DOC_REDACTION_GRADIO_URL). Default: "
         "$BENCHMARK_GRADIO_URL / $DOC_REDACTION_GRADIO_URL from the environment or "
@@ -1726,7 +1785,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--llm-base-url",
         default=_env_default(
-            "BENCHMARK_LLM_BASE_URL", "AGENT_LLAMA_BASE_URL", "OPENAI_BASE_URL"
+            "BENCHMARK_LLM_BASE_URL",
+            "AGENT_LLAMA_BASE_URL",
+            "OPENAI_BASE_URL",
+            include_agent_env=include_agent_env,
         ),
         help="Base URL of the OpenAI-compatible inference server serving the agent "
         "orchestrator LLM, e.g. the llama.cpp server for --provider llama-cpp "
@@ -1737,22 +1799,43 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--ocr-method",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_OCR_METHOD", "DEFAULT_TEXT_EXTRACTION_MODEL"),
+        default=_env_default(
+            "BENCHMARK_OCR_METHOD",
+            "DEFAULT_TEXT_EXTRACTION_MODEL",
+            include_agent_env=include_agent_env,
+        ),
         help="Override gold app_eval text_extraction_method / OCR for ALL surfaces "
         "(main, agent, harness) and ALL cases (default: $BENCHMARK_OCR_METHOD / "
         "$DEFAULT_TEXT_EXTRACTION_MODEL from the env or app config file).",
     )
     p.add_argument(
+        "--pii-method-case",
+        action="append",
+        default=[],
+        metavar="CASE=PII_METHOD",
+        help="Per-case PII method for the main surface, repeatable; wins over "
+        "--pii-method for that case only, e.g. "
+        "--pii-method-case difficult_ocr_professor_email_llm_pii='LLM (AWS Bedrock)'.",
+    )
+    p.add_argument(
         "--pii-method",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_PII_METHOD", "DEFAULT_PII_DETECTION_MODEL"),
+        default=_env_default(
+            "BENCHMARK_PII_METHOD",
+            "DEFAULT_PII_DETECTION_MODEL",
+            include_agent_env=include_agent_env,
+        ),
         help="Override gold pii_identification_method for ALL cases "
         "(default: $BENCHMARK_PII_METHOD / $DEFAULT_PII_DETECTION_MODEL).",
     )
     p.add_argument(
         "--pii-llm-model",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_PII_LLM_MODEL", "CLOUD_LLM_PII_MODEL_CHOICE"),
+        default=_env_default(
+            "BENCHMARK_PII_LLM_MODEL",
+            "CLOUD_LLM_PII_MODEL_CHOICE",
+            include_agent_env=include_agent_env,
+        ),
         help="Override the PII-detector LLM model (gold pii_llm_model) for ALL cases, "
         "e.g. the Bedrock / inference-server / local transformers model used when the "
         "PII method is an LLM route (default: $BENCHMARK_PII_LLM_MODEL / "
@@ -1761,7 +1844,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--chosen-local-ocr-model",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_LOCAL_OCR_MODEL", "DEFAULT_LOCAL_OCR_MODEL"),
+        default=_env_default(
+            "BENCHMARK_LOCAL_OCR_MODEL",
+            "DEFAULT_LOCAL_OCR_MODEL",
+            include_agent_env=include_agent_env,
+        ),
         help="Override local OCR engine for ALL cases on every surface (main, agent, "
         "harness). Accepts the main-surface names: tesseract, paddle, hybrid-paddle, "
         "hybrid-vlm, hybrid-paddle-vlm, hybrid-paddle-inference-server, vlm, "
@@ -1772,7 +1859,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--chosen-ocr-model",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_OCR_MODEL", "CLOUD_VLM_MODEL_CHOICE"),
+        default=_env_default(
+            "BENCHMARK_OCR_MODEL",
+            "CLOUD_VLM_MODEL_CHOICE",
+            include_agent_env=include_agent_env,
+        ),
         help="Override the VLM / inference-server / hybrid second-pass OCR model "
         "(gold chosen_ocr_model) for ALL cases, e.g. for hybrid-paddle-vlm or "
         "hybrid-paddle-inference-server (default: $BENCHMARK_OCR_MODEL / "
@@ -1781,7 +1872,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--app-config-path",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_APP_CONFIG_PATH", "APP_CONFIG_PATH"),
+        default=_env_default(
+            "BENCHMARK_APP_CONFIG_PATH",
+            "APP_CONFIG_PATH",
+            include_agent_env=include_agent_env,
+        ),
         help="Load this env file in a fresh process for main-app legs "
         "(default: $BENCHMARK_APP_CONFIG_PATH / $APP_CONFIG_PATH).",
     )
@@ -1813,8 +1908,26 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _preparse_surfaces(argv: list[str] | None) -> set[SurfaceChoice]:
+    """Best-effort early read of ``--surfaces`` so config/agent.env can be skipped
+    for flag defaults when only the main surface is selected. Parse problems are
+    ignored here; the full parser reports them properly."""
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--surfaces", default="agent,main")
+    raw_argv = argv if argv is not None else sys.argv[1:]
+    try:
+        known, _ = pre.parse_known_args(raw_argv)
+        return _parse_surfaces(known.surfaces)
+    except (SystemExit, ValueError):
+        return {"agent", "main"}
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    surfaces_early = _preparse_surfaces(argv)
+    # Main-only runs never touch the agent LLM, so agent.env must not supply
+    # defaults (e.g. AGENT_LLAMA_BASE_URL) that would then be fail-fast validated.
+    include_agent_env = bool({"agent", "harness"} & surfaces_early)
+    args = _build_parser(include_agent_env=include_agent_env).parse_args(argv)
     gold_root = (args.gold_root or default_gold_root()).resolve()
 
     if args.audit_only:
@@ -1839,11 +1952,11 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 2
 
-    if args.llm_base_url:
-        url_error = _validate_llm_base_url(args.llm_base_url)
-        if url_error:
-            print(url_error, file=sys.stderr)
-            return 2
+    try:
+        pii_method_by_case = _parse_pii_method_by_case(args.pii_method_case)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     # An explicitly typed --llm-base-url also overrides a stale OPENAI_BASE_URL
     # (shell/config), which the DeepEval judge prefers when USE_OPENAI_MODEL=1.
@@ -1851,6 +1964,16 @@ def main(argv: list[str] | None = None) -> int:
     llm_base_url_explicit = "--llm-base-url" in {
         tok.split("=", 1)[0] for tok in raw_argv if tok.startswith("--")
     }
+
+    # Fail-fast validate the agent-LLM URL only when an agentic surface will use
+    # it, or the user typed --llm-base-url explicitly. A main-only run can inherit
+    # OPENAI_BASE_URL from the app config (DeepEval judge / app VLM); that is not
+    # an agent endpoint and must not be connection-checked here.
+    if args.llm_base_url and (include_agent_env or llm_base_url_explicit):
+        url_error = _validate_llm_base_url(args.llm_base_url)
+        if url_error:
+            print(url_error, file=sys.stderr)
+            return 2
 
     _apply_gradio_url_env(args.gradio_url)
     _apply_llm_base_url_env(
@@ -1882,6 +2005,7 @@ def main(argv: list[str] | None = None) -> int:
             fail_on_qa=bool(args.fail_on_qa),
             case_filter=args.case_filter,
             stack_overrides=stack_overrides,
+            pii_method_by_case=pii_method_by_case,
         )
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
