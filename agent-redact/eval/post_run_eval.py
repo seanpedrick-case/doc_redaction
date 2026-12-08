@@ -695,6 +695,21 @@ def _deterministic_policy_only(*, run_dir: Path, gold_case_dir: Path) -> dict[st
     }
 
 
+def _task_completion_actual_output(assistant_output: str) -> str:
+    """
+    DeepEval's TaskCompletionMetric rejects an empty ``actual_output`` with a
+    validation error; substitute an explicit placeholder so an agent turn that
+    produced no final message scores 0 with a meaningful reason (fail closed)
+    instead of erroring the metric.
+    """
+    text = (assistant_output or "").strip()
+    if not text:
+        text = (
+            "(no final assistant message captured — the agent turn produced no output)"
+        )
+    return text[:12000]
+
+
 def _score_deepeval_metric(
     *,
     name: str,
@@ -784,7 +799,7 @@ def _score_deepeval_metric(
     expected_tools = expected_tool_calls(gold_for_tools)
     test_case = LLMTestCase(
         input=task,
-        actual_output=(assistant_output or "")[:12000],
+        actual_output=_task_completion_actual_output(assistant_output),
         expected_output=payload,
         tools_called=observed_tools or None,
         expected_tools=expected_tools or None,

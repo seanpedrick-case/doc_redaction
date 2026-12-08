@@ -162,3 +162,13 @@ def test_judge_none_gracefully_when_deepeval_models_missing(monkeypatch):
     monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
     monkeypatch.setitem(sys.modules, "deepeval.models", None)
     assert _deepeval_judge_model() is None
+
+
+def test_task_completion_actual_output_placeholder_when_empty():
+    from post_run_eval import _task_completion_actual_output
+
+    out = _task_completion_actual_output("")
+    assert out and "no final assistant message" in out
+    assert _task_completion_actual_output("   ") == out
+    assert _task_completion_actual_output("real output") == "real output"
+    assert len(_task_completion_actual_output("x" * 20000)) == 12000
