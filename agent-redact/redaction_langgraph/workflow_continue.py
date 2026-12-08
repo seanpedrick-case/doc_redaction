@@ -26,7 +26,10 @@ Retry with a SHORT approach — do not paste a huge hard-coded row list into too
 3. verify_coverage until pass_strict, then review_apply once
 
 Use plain flat JSON string arguments only, e.g. {"relative_path": "fix_review.py", "content": "import csv\\n..."}.
-Avoid triple-quoted Python docstrings and nested quote-heavy literals in content when possible."""
+Avoid triple-quoted Python docstrings and nested quote-heavy literals in content when possible.
+NEVER embed absolute host paths (e.g. C:\\Users\\...) or raw backslash strings (r"C:\\...") in tool
+arguments — they break the server's tool-call JSON parsing. Use workspace-relative paths with
+forward slashes only, e.g. "redact/<doc>/output_review/agent_review_file.csv"."""
 
 _IDENTICAL_ERROR_BREAKER_PROMPT = """STOP — you are stuck in a tool-error retry loop.
 

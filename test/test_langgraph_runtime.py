@@ -253,3 +253,18 @@ def test_is_tool_call_json_parse_error_negative():
     assert (
         is_tool_call_json_parse_error(RuntimeError("context_length_exceeded")) is False
     )
+
+
+def test_tool_call_json_retry_prompt_bans_absolute_paths():
+    from redaction_langgraph.workflow_continue import build_tool_call_json_retry_prompt
+
+    prompt = build_tool_call_json_retry_prompt()
+    assert r"C:\Users" in prompt or "backslash" in prompt.lower()
+    assert "forward slashes" in prompt
+
+
+def test_system_prompt_bans_absolute_windows_paths():
+    import redaction_langgraph.graph as graph
+
+    src = open(graph.__file__, encoding="utf-8").read()
+    assert "never absolute host paths" in src
