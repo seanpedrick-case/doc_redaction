@@ -311,3 +311,38 @@ def test_warn_judge_model_mismatch_silent_when_aligned(monkeypatch, capsys):
     monkeypatch.setenv("AGENT_DEFAULT_MODEL", "unsloth/Qwen3.8-27B-GGUF")
     rbs._warn_judge_model_mismatch()
     assert capsys.readouterr().out == ""
+
+
+def test_wait_for_http_models_ready():
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    calls = []
+
+    def opener(url, timeout=5):
+        calls.append(url)
+        return FakeResp()
+
+    assert (
+        rbs._wait_for_http_models(
+            "http://localhost:8001/v1", timeout_s=5, opener=opener
+        )
+        is None
+    )
+    assert calls == ["http://localhost:8001/v1/models"]
+
+
+def test_wait_for_http_models_retries_until_deadline():
+    def opener(url, timeout=5):
+        raise OSError("connection refused")
+
+    err = rbs._wait_for_http_models(
+        "http://localhost:8001/v1", timeout_s=0.1, opener=opener
+    )
+    assert err is not None and "not ready" in err and "connection refused" in err

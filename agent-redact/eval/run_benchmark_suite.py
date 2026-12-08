@@ -210,6 +210,39 @@ def _validate_llm_base_url(url: str, *, timeout_s: float = 5.0) -> str | None:
         )
 
 
+def _wait_for_http_models(
+    url: str, *, timeout_s: float = 180.0, opener=None
+) -> str | None:
+    """
+    Wait until the OpenAI-compatible server answers HTTP 200 on ``/v1/models``.
+
+    A bare TCP connect succeeds as soon as the container's port is published,
+    while the model may still be loading — connections then fail later with
+    ``ConnectError('All connection attempts failed')``. Returns an error
+    message, or None once the endpoint answers.
+    """
+    import time
+    import urllib.request
+
+    base = (url or "").strip().rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    models_url = f"{base}/v1/models"
+    open_url = opener or urllib.request.urlopen
+    deadline = time.monotonic() + timeout_s
+    last_error = ""
+    while time.monotonic() < deadline:
+        try:
+            with open_url(models_url, timeout=5) as resp:
+                if resp.status == 200:
+                    return None
+                last_error = f"HTTP {resp.status}"
+        except Exception as exc:  # noqa: BLE001 - report and retry until deadline
+            last_error = str(exc)
+        time.sleep(2.0)
+    return f"{models_url} not ready after {timeout_s:.0f}s ({last_error})"
+
+
 def _apply_openai_base_url_override(
     openai_base_url: str | None, *, explicit: bool
 ) -> str | None:
@@ -2261,6 +2294,13 @@ def main(argv: list[str] | None = None) -> int:
     if openai_url_error:
         print(openai_url_error, file=sys.stderr)
         return 2
+    # TCP-accept is not readiness: wait for /v1/models to answer HTTP 200 so a
+    # still-loading model server doesn't fail every judge call mid-run.
+    if args.openai_base_url and openai_base_url_explicit:
+        ready_error = _wait_for_http_models(args.openai_base_url)
+        if ready_error:
+            print(f"--openai-base-url {ready_error}", file=sys.stderr)
+            return 2
     # Same precedence rule as --openai-base-url, for the judge model name: an
     # explicitly typed --openai-model beats the shell and both config env files
     # (config/app_config.env can pin a model that is no longer served).

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from pi_test_support import ensure_agent_redact_paths
@@ -264,7 +265,13 @@ def test_tool_call_json_retry_prompt_bans_absolute_paths():
 
 
 def test_system_prompt_bans_absolute_windows_paths():
-    import redaction_langgraph.graph as graph
-
-    src = open(graph.__file__, encoding="utf-8").read()
+    # Read the source directly: importing graph.py needs langchain_core, which
+    # the lightweight CI env does not install.
+    graph_py = (
+        Path(__file__).resolve().parents[1]
+        / "agent-redact"
+        / "redaction_langgraph"
+        / "graph.py"
+    )
+    src = graph_py.read_text(encoding="utf-8")
     assert "never absolute host paths" in src
