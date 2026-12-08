@@ -1383,15 +1383,11 @@ def _suite_timing_rows(envelope: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def write_suite_summary_csv(
+def _suite_metric_rows(
     suite_id: str, outputs_dir: Path, envelope: dict[str, Any] | None = None
-) -> Path:
-    """Write ``<suite_id>_summary.csv`` aggregating metrics across the suite's tasks.
-
-    Includes per-metric stats (mean/std/min/max; true counts for bools) from
-    eval_run_summary.csv, plus ``duration`` rows when the suite envelope is
-    provided (per-surface task time, DeepEval judge time, suite total).
-    """
+) -> list[dict[str, Any]]:
+    """Aggregated metric rows for one suite: per-metric stats from
+    eval_run_summary.csv plus per-surface duration rows from the envelope."""
     try:
         from eval_run_summary_csv import default_summary_csv_path
 
@@ -1401,6 +1397,23 @@ def write_suite_summary_csv(
     rows = _suite_summary_rows(summary_csv, suite_id)
     if envelope is not None:
         rows.extend(_suite_timing_rows(envelope))
+    return rows
+
+
+def write_suite_summary_csv(
+    suite_id: str,
+    outputs_dir: Path,
+    envelope: dict[str, Any] | None = None,
+    rows: list[dict[str, Any]] | None = None,
+) -> Path:
+    """Write ``<suite_id>_summary.csv`` aggregating metrics across the suite's tasks.
+
+    Includes per-metric stats (mean/std/min/max; true counts for bools) from
+    eval_run_summary.csv, plus ``duration`` rows when the suite envelope is
+    provided (per-surface task time, DeepEval judge time, suite total).
+    """
+    if rows is None:
+        rows = _suite_metric_rows(suite_id, outputs_dir, envelope)
     try:
         from eval_run_summary_csv import app_version_from_pyproject
 
@@ -1415,6 +1428,146 @@ def write_suite_summary_csv(
             row.setdefault("app_version", app_version)
             writer.writerow({k: row.get(k, "") for k in _SUITE_SUMMARY_CSV_COLUMNS})
     print(f"Wrote suite summary CSV: {dest} ({len(rows)} metric rows)")
+    return dest
+
+
+# Standard identity/config columns prepended to every benchmark_run_summary.csv row.
+_BENCHMARK_RUN_SUMMARY_BASE_COLUMNS: tuple[str, ...] = (
+    "benchmark_suite_id",
+    "git_commit",
+    "app_version",
+    "surface",
+    "started_at_utc",
+    "finished_at_utc",
+    "total_duration_s",
+    "exit_code",
+    "qa_any_fail",
+    "orchestrator",
+    "ocr_method",
+    "pii_method",
+    "pii_llm_model",
+    "chosen_local_ocr_model",
+    "chosen_ocr_model",
+    "pii_method_by_case",
+    "doc_redaction_gradio_url",
+    "suite_total_duration_s",
+)
+
+
+def _normalize_benchmark_surface(surface: str) -> str:
+    """Map eval_run_summary.csv ``run_source`` labels and timing-row labels onto
+    the benchmark surface names (main / agent / harness). ``ALL`` (suite-level
+    timing) returns "" so its value can be folded into a per-row column."""
+    s = (surface or "").strip()
+    if s == "main_app":
+        return "main"
+    if s in ("benchmark_agent", "agent_gradio"):
+        return "agent"
+    if s == "benchmark_harness":
+        return "harness"
+    if s == "ALL":
+        return ""
+    return s
+
+
+def _benchmark_run_summary_base_row(
+    suite_id: str, envelope: dict[str, Any] | None
+) -> dict[str, Any]:
+    env = envelope or {}
+    overrides = env.get("stack_overrides") or {}
+    return {
+        "benchmark_suite_id": suite_id,
+        "git_commit": env.get("git_commit") or "",
+        "app_version": env.get("app_version") or "",
+        "started_at_utc": env.get("started_at_utc") or "",
+        "finished_at_utc": env.get("finished_at_utc") or "",
+        "total_duration_s": env.get("total_duration_s") or "",
+        "exit_code": env.get("exit_code") if env.get("exit_code") is not None else "",
+        "qa_any_fail": (
+            env.get("qa_any_fail") if env.get("qa_any_fail") is not None else ""
+        ),
+        "orchestrator": env.get("orchestrator") or "",
+        "ocr_method": overrides.get("text_extraction_method") or "",
+        "pii_method": overrides.get("pii_identification_method") or "",
+        "pii_llm_model": overrides.get("pii_llm_model") or "",
+        "chosen_local_ocr_model": overrides.get("chosen_local_ocr_model") or "",
+        "chosen_ocr_model": overrides.get("chosen_ocr_model") or "",
+        "pii_method_by_case": json.dumps(env.get("pii_method_by_case") or {}),
+        "doc_redaction_gradio_url": env.get("doc_redaction_gradio_url") or "",
+    }
+
+
+def append_benchmark_run_summary_csv(
+    suite_id: str,
+    outputs_dir: Path,
+    rows: list[dict[str, Any]],
+    envelope: dict[str, Any] | None = None,
+) -> Path:
+    """Append one wide row per surface to ``benchmark_run_summary.csv``.
+
+    Each row carries the suite's config (OCR/PII overrides, orchestrator, …) plus
+    every aggregated metric as ``<metric>`` (mean for numeric/duration, true_ratio
+    for bool) and ``<metric>__n``, so benchmark runs with different settings can be
+    compared across runs the same way ``eval_run_summary.csv`` compares single runs.
+    """
+    dest = outputs_dir / "benchmark_run_summary.csv"
+    base = _benchmark_run_summary_base_row(suite_id, envelope)
+
+    # Suite-level row (surface "ALL") first, so its value lands on every row.
+    for row in rows:
+        if _normalize_benchmark_surface(str(row.get("surface") or "")):
+            continue
+        if str(row.get("metric") or "") == "suite_total_duration_s":
+            value = row.get("mean")
+            base["suite_total_duration_s"] = "" if value is None else value
+
+    per_surface: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        surface = _normalize_benchmark_surface(str(row.get("surface") or ""))
+        metric = str(row.get("metric") or "")
+        kind = str(row.get("kind") or "")
+        value = row.get("true_ratio") if kind == "bool" else row.get("mean")
+        if not surface:
+            continue
+        out = per_surface.setdefault(surface, dict(base))
+        out["surface"] = surface
+        out.setdefault("app_version", row.get("app_version") or base["app_version"])
+        if not metric:
+            continue
+        out[metric] = "" if value is None else value
+        out[f"{metric}__n"] = row.get("n") or ""
+
+    fieldnames = list(_BENCHMARK_RUN_SUMMARY_BASE_COLUMNS)
+    for out in per_surface.values():
+        for key in out:
+            if key not in fieldnames:
+                fieldnames.append(key)
+
+    existing_rows: list[dict[str, str]] = []
+    rewrite = not dest.is_file()
+    if dest.is_file():
+        with dest.open(encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            existing_header = list(reader.fieldnames or [])
+            existing_rows = list(reader)
+        # Union the header so older files gain newly introduced metric columns.
+        if existing_header and any(k not in existing_header for k in fieldnames):
+            fieldnames = existing_header + [
+                k for k in fieldnames if k not in existing_header
+            ]
+            rewrite = True
+
+    with dest.open("w" if rewrite else "a", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        if rewrite:
+            writer.writeheader()
+            for row in existing_rows:
+                writer.writerow({k: row.get(k, "") for k in fieldnames})
+        for out in per_surface.values():
+            writer.writerow({k: out.get(k, "") for k in fieldnames})
+    print(
+        f"Appended {len(per_surface)} surface row(s) to benchmark run summary: {dest}"
+    )
     return dest
 
 
@@ -1664,8 +1817,16 @@ def run_benchmark_suite(
     out_json = outputs_dir / f"{suite_id}.json"
     envelope["report_path"] = str(out_json)
     try:
+        summary_rows = _suite_metric_rows(suite_id, outputs_dir, envelope)
         envelope["summary_csv_path"] = str(
-            write_suite_summary_csv(suite_id, outputs_dir, envelope=envelope)
+            write_suite_summary_csv(
+                suite_id, outputs_dir, envelope=envelope, rows=summary_rows
+            )
+        )
+        envelope["benchmark_run_summary_csv_path"] = str(
+            append_benchmark_run_summary_csv(
+                suite_id, outputs_dir, summary_rows, envelope=envelope
+            )
         )
     except Exception as exc:
         # Aggregation is best-effort: never fail the suite over the summary CSV.

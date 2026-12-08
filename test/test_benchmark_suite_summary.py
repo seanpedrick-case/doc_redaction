@@ -15,6 +15,7 @@ if str(_EVAL) not in sys.path:
 from run_benchmark_suite import (  # noqa: E402
     _suite_summary_rows,
     _suite_timing_rows,
+    append_benchmark_run_summary_csv,
     write_suite_summary_csv,
 )
 
@@ -250,3 +251,88 @@ def test_append_row_migrates_stale_header(tmp_path):
     assert by_metric["overall_pass"]["true_ratio"] == 0.5
     assert by_metric["task_completion_pass"]["true_count"] == 1
     assert by_metric["task_completion_score"]["mean"] == 1.0
+
+
+def _metric_row(suite_id, surface, metric, kind, n, mean="", true_ratio=""):
+    return {
+        "suite_id": suite_id,
+        "surface": surface,
+        "metric": metric,
+        "kind": kind,
+        "n": n,
+        "mean": mean,
+        "std": "",
+        "min": "",
+        "max": "",
+        "true_count": "",
+        "true_ratio": true_ratio,
+        "app_version": "2.11.0",
+    }
+
+
+def test_benchmark_run_summary_appends_one_row_per_surface(tmp_path):
+    envelope = {
+        "benchmark_suite_id": "s1",
+        "git_commit": "abc123",
+        "app_version": "2.11.0",
+        "started_at_utc": "2026-12-08T13:28:46Z",
+        "finished_at_utc": "2026-12-08T13:30:18Z",
+        "total_duration_s": 92.5,
+        "exit_code": 0,
+        "qa_any_fail": True,
+        "orchestrator": "langgraph",
+        "stack_overrides": {
+            "text_extraction_method": "AWS Textract",
+            "pii_identification_method": "AWS Comprehend",
+            "pii_llm_model": "amazon.nova-pro-v1:0",
+            "chosen_ocr_model": "amazon.nova-pro-v1:0",
+        },
+        "pii_method_by_case": {"case_a": "LLM (AWS Bedrock)"},
+    }
+    rows = [
+        _metric_row("s1", "main_app", "overall_pass", "bool", 10, true_ratio="0.0"),
+        _metric_row("s1", "main_app", "gold_geometry_f1", "numeric", 10, mean="0.6982"),
+        _metric_row("s1", "main", "task_duration_s", "duration", 10, mean="7.72"),
+        _metric_row("s1", "ALL", "suite_total_duration_s", "duration", 1, mean="92.5"),
+    ]
+    dest = append_benchmark_run_summary_csv("s1", tmp_path, rows, envelope=envelope)
+    assert dest == tmp_path / "benchmark_run_summary.csv"
+
+    with dest.open(encoding="utf-8", newline="") as fh:
+        out = list(csv.DictReader(fh))
+    assert len(out) == 1  # one row for the single surface
+    row = out[0]
+    assert row["benchmark_suite_id"] == "s1"
+    # run_source "main_app" and timing surface "main" merge into one "main" row;
+    # the ALL row folds into the per-row suite_total_duration_s column
+    assert row["surface"] == "main"
+    assert row["task_duration_s"] == "7.72"
+    assert row["suite_total_duration_s"] == "92.5"
+    assert row["ocr_method"] == "AWS Textract"
+    assert row["pii_method"] == "AWS Comprehend"
+    assert row["pii_llm_model"] == "amazon.nova-pro-v1:0"
+    assert row["pii_method_by_case"] == '{"case_a": "LLM (AWS Bedrock)"}'
+    assert row["overall_pass"] == "0.0"  # bool rows carry true_ratio
+    assert row["overall_pass__n"] == "10"
+    assert row["gold_geometry_f1"] == "0.6982"
+    assert row["task_duration_s"] == "7.72"
+
+    # A second suite appends (no duplicate header), and a new metric column
+    # unions into the existing header without losing old rows.
+    rows2 = [
+        _metric_row("s2", "main_app", "overall_pass", "bool", 10, true_ratio="0.2"),
+        _metric_row("s2", "main_app", "ocr_gold_f1", "numeric", 10, mean="0.9118"),
+    ]
+    envelope2 = dict(envelope, benchmark_suite_id="s2", stack_overrides={})
+    append_benchmark_run_summary_csv("s2", tmp_path, rows2, envelope=envelope2)
+
+    with dest.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        header = list(reader.fieldnames or [])
+        out = list(reader)
+    assert len(out) == 2
+    assert out[0]["benchmark_suite_id"] == "s1"
+    assert out[0]["gold_geometry_f1"] == "0.6982"  # old row preserved
+    assert out[1]["benchmark_suite_id"] == "s2"
+    assert out[1]["ocr_gold_f1"] == "0.9118"  # new metric column present
+    assert "ocr_gold_f1" in header

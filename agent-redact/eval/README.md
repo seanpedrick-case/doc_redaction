@@ -401,8 +401,8 @@ Set **`AGENT_ORCHESTRATOR`** to `langgraph` or `pi` before running the harness (
    | `AGENT_EVAL_GOLD_IOU_THRESHOLD` | `0.85` | Coverage threshold (core union recall + legacy match) |
    | `AGENT_EVAL_GOLD_MANY_TO_ONE` | `true` | Legacy: multiple agent boxes per gold box |
    | `AGENT_EVAL_GOLD_MATCH_MODE` | `strict_then_soft` | **Task auto-match only** (PDF + instructions), not geometry |
-   | `AGENT_EVAL_MIN_GOLD_F1` | *(unset)* | Fail gates / optional `overall_pass` when below |
-   | `AGENT_EVAL_MIN_OCR_F1` | *(unset)* | Fail gates when OCR gold F1 below threshold |
+   | `AGENT_EVAL_MIN_GOLD_F1` | *(unset)* | Pass mark for gold geometry: `pass=True` when F1 ≥ threshold, `False` below. **Unset = scored but not a gate** (`pass=None` counts as pass for `overall_pass`), e.g. set `AGENT_EVAL_MIN_GOLD_F1=0.85` to make geometry fail runs below 0.85 |
+   | `AGENT_EVAL_MIN_OCR_F1` | *(unset)* | Pass mark for OCR gold F1, same semantics: unset = reported only, set e.g. `AGENT_EVAL_MIN_OCR_F1=0.85` to gate `overall_pass` on OCR quality |
    | `AGENT_EVAL_OCR_IOU_THRESHOLD` | *(unset)* | Require word bbox IoU for OCR token matches |
    | `AGENT_EVAL_OVERALL_INCLUDE_GOLD=1` | off | Include min gold/OCR F1 in Gradio `overall_pass` |
 
@@ -433,7 +433,7 @@ See [`gold/README.md`](gold/README.md) (main app authoring).
 
 ### Standardized benchmark suite (agent + main app)
 
-One entrypoint runs **every blessed gold case** (directories with `ideal_review_file.csv` + resolvable input PDF) and appends rows to [`eval/outputs/eval_run_summary.csv`](outputs/eval_run_summary.csv). Suite JSON reports land beside the CSV as `eval/outputs/bench_<timestamp>_<gitsha>.json`. Surfaces partition the gold set by folder suffix: **agent/harness run only on `*_agentic` cases, main runs all the others**, so `--surfaces agent,main` covers each case exactly once. Selecting an agentic surface also applies `config/agent.env` over the config-file defaults (real shell env still wins), so the DeepEval switches in `agent.env` take effect on host runs without setting `APP_TYPE=agent`.
+One entrypoint runs **every blessed gold case** (directories with `ideal_review_file.csv` + resolvable input PDF) and appends rows to [`eval/outputs/eval_run_summary.csv`](outputs/eval_run_summary.csv). Suite JSON reports land beside the CSV as `eval/outputs/bench_<timestamp>_<gitsha>.json`, with the per-metric aggregates (mean/std/min/max, bool true_ratio) in `eval/outputs/bench_<timestamp>_<gitsha>_summary.csv`. Each suite also appends **one wide row per surface** (`main` / `agent` / `harness`; `run_source` labels like `main_app` are normalised, and the suite-level `ALL` duration lands in the per-row `suite_total_duration_s` column) to [`eval/outputs/benchmark_run_summary.csv`](outputs/benchmark_run_summary.csv) — suite id, git commit, config (OCR/PII overrides, orchestrator, per-case PII methods) plus every aggregated metric as `<metric>` (mean, or true_ratio for bools) and `<metric>__n` — so benchmark runs with different settings can be compared across runs the same way `eval_run_summary.csv` compares single runs. Surfaces partition the gold set by folder suffix: **agent/harness run only on `*_agentic` cases, main runs all the others**, so `--surfaces agent,main` covers each case exactly once. Selecting an agentic surface also applies `config/agent.env` over the config-file defaults (real shell env still wins), so the DeepEval switches in `agent.env` take effect on host runs without setting `APP_TYPE=agent`.
 
 ```bash
 # Audit local gold readiness (no LLM)

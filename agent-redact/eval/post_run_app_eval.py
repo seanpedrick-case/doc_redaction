@@ -121,7 +121,13 @@ def run_app_deterministic_gates(
 
 
 def _app_eval_overall_pass(metrics: list[dict[str, Any]]) -> bool:
-    """Deterministic metrics drive overall_pass; task_completion optional (env)."""
+    """Deterministic metrics drive overall_pass; task_completion optional (env).
+
+    A non-skipped metric fails overall_pass only when ``pass is False``. Metrics
+    scored without a configured threshold (e.g. gold_geometry / ocr_gold when
+    AGENT_EVAL_MIN_GOLD_F1 / AGENT_EVAL_MIN_OCR_F1 are unset) carry ``pass=None``
+    and count as pass — they are reported but not pass/fail gates.
+    """
     from app_eval_env import app_eval_task_completion_affects_overall
 
     include_task = app_eval_task_completion_affects_overall()
@@ -130,7 +136,7 @@ def _app_eval_overall_pass(metrics: list[dict[str, Any]]) -> bool:
             continue
         if not include_task and metric.get("name") == "task_completion":
             continue
-        if metric.get("pass") is not True:
+        if metric.get("pass") is False:
             return False
     return True
 
