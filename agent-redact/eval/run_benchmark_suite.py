@@ -229,6 +229,33 @@ def _apply_openai_base_url_override(
     return None
 
 
+def _apply_openai_model_override(openai_model: str | None, *, explicit: bool) -> None:
+    """Force ``OPENAI_MODEL_NAME`` when ``--openai-model`` was typed explicitly.
+
+    ``config/app_config.env`` is loaded into the process env before agent.env is
+    applied, and agent.env only fills keys absent from the real env — so a stale
+    model pinned in app_config.env otherwise wins. An explicit flag overrides all.
+    """
+    if openai_model and explicit:
+        os.environ["OPENAI_MODEL_NAME"] = openai_model.strip()
+
+
+def _warn_judge_model_mismatch() -> None:
+    """Note when the judge model differs from the agent orchestrator model."""
+    judge_model = (os.environ.get("OPENAI_MODEL_NAME") or "").strip()
+    agent_model = (
+        os.environ.get("AGENT_DEFAULT_MODEL")
+        or os.environ.get("AGENT_LLAMA_MODEL_ID")
+        or ""
+    ).strip()
+    if judge_model and agent_model and judge_model != agent_model:
+        print(
+            f"Note: DeepEval judge model OPENAI_MODEL_NAME={judge_model} differs "
+            f"from agent model {agent_model}; pass --openai-model to align them.",
+            flush=True,
+        )
+
+
 def _repair_openai_base_url_for_host(
     *,
     include_agent_env: bool,
@@ -1701,6 +1728,8 @@ def run_benchmark_suite(
     _repair_openai_base_url_for_host(
         include_agent_env=bool(surfaces & {"agent", "harness"})
     )
+    if {"agent", "harness"} & set(surfaces):
+        _warn_judge_model_mismatch()
     git_commit = _git_commit_short()
     suite_id = suite_id or _new_suite_id()
     _set_benchmark_csv_env(suite_id, git_commit)
@@ -1766,6 +1795,8 @@ def run_benchmark_suite(
         "agent_llm_base_url": (os.environ.get("AGENT_LLAMA_BASE_URL") or "").strip()
         or None,
         "openai_base_url": (os.environ.get("OPENAI_BASE_URL") or "").strip() or None,
+        "openai_model_name": (os.environ.get("OPENAI_MODEL_NAME") or "").strip()
+        or None,
         "inference_server_api_url": (
             os.environ.get("INFERENCE_SERVER_API_URL") or ""
         ).strip()
@@ -2026,6 +2057,15 @@ def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
         "config/agent.env and config/app_config.env alike (default: $OPENAI_BASE_URL).",
     )
     p.add_argument(
+        "--openai-model",
+        default=_env_default("OPENAI_MODEL_NAME", include_agent_env=include_agent_env),
+        help="Model name used by the DeepEval judge when USE_OPENAI_MODEL=1 (sets "
+        "OPENAI_MODEL_NAME). An explicitly typed --openai-model overrides the shell "
+        "environment, config/agent.env and config/app_config.env alike — the latter "
+        "may otherwise pin a stale model that is no longer served (default: "
+        "$OPENAI_MODEL_NAME).",
+    )
+    p.add_argument(
         "--ocr-method",
         action=_RecordExplicitFlag,
         default=_env_default(
@@ -2193,6 +2233,7 @@ def main(argv: list[str] | None = None) -> int:
     argv_flags = {tok.split("=", 1)[0] for tok in raw_argv if tok.startswith("--")}
     llm_base_url_explicit = "--llm-base-url" in argv_flags
     openai_base_url_explicit = "--openai-base-url" in argv_flags
+    openai_model_explicit = "--openai-model" in argv_flags
 
     # Fail-fast validate the agent-LLM URL only when an agentic surface will use
     # it, or the user typed --llm-base-url explicitly. A main-only run can inherit
@@ -2220,6 +2261,10 @@ def main(argv: list[str] | None = None) -> int:
     if openai_url_error:
         print(openai_url_error, file=sys.stderr)
         return 2
+    # Same precedence rule as --openai-base-url, for the judge model name: an
+    # explicitly typed --openai-model beats the shell and both config env files
+    # (config/app_config.env can pin a model that is no longer served).
+    _apply_openai_model_override(args.openai_model, explicit=openai_model_explicit)
 
     try:
         explicit_flags = getattr(args, "_explicit_flags", None) or set()

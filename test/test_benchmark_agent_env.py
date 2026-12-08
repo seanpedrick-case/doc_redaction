@@ -278,3 +278,36 @@ def test_openai_base_url_override_sets_env_on_success(monkeypatch):
     err = rbs._apply_openai_base_url_override("http://localhost:8001/v1", explicit=True)
     assert err is None
     assert os.environ["OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+
+
+def test_parser_accepts_openai_model_flag():
+    parser = rbs._build_parser(include_agent_env=True)
+    args = parser.parse_args(["--openai-model", "unsloth/Qwen3.8-27B-GGUF"])
+    assert args.openai_model == "unsloth/Qwen3.8-27B-GGUF"
+
+
+def test_openai_model_override_forces_env(monkeypatch):
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    rbs._apply_openai_model_override("unsloth/Qwen3.8-27B-GGUF", explicit=True)
+    assert os.environ["OPENAI_MODEL_NAME"] == "unsloth/Qwen3.8-27B-GGUF"
+
+
+def test_openai_model_override_noop_when_not_explicit(monkeypatch):
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    rbs._apply_openai_model_override("unsloth/Qwen3.8-27B-GGUF", explicit=False)
+    assert os.environ["OPENAI_MODEL_NAME"] == "unsloth/Qwen4-35B-A3B-GGUF"
+
+
+def test_warn_judge_model_mismatch(monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    monkeypatch.setenv("AGENT_DEFAULT_MODEL", "unsloth/Qwen3.8-27B-GGUF")
+    rbs._warn_judge_model_mismatch()
+    out = capsys.readouterr().out
+    assert "Qwen4-35B" in out and "Qwen3.8-27B" in out and "--openai-model" in out
+
+
+def test_warn_judge_model_mismatch_silent_when_aligned(monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "unsloth/Qwen3.8-27B-GGUF")
+    monkeypatch.setenv("AGENT_DEFAULT_MODEL", "unsloth/Qwen3.8-27B-GGUF")
+    rbs._warn_judge_model_mismatch()
+    assert capsys.readouterr().out == ""
