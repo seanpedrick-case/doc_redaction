@@ -96,11 +96,14 @@ def run_app_deterministic_gates(
     """Full gates when review exists; OCR-only path for extract-text-only."""
     review = run_dir / "agent_review_file.csv"
     if review.is_file() and not text_extraction_only:
+        # The main/app surface is not agentic: tool_args.json here is synthetic,
+        # so the policy-extraction compare (gold lists vs observed tool-call
+        # lists) has no real observations and would spuriously score 0.0.
         return run_deterministic_gates(
             run_dir,
             gold_case_dir,
             require_pass_strict=False,
-            compare_extraction=True,
+            compare_extraction=False,
         )
 
     from compare_ocr_words_csvs import compare_ocr_gold_for_run
@@ -118,7 +121,13 @@ def run_app_deterministic_gates(
 
 
 def _app_eval_overall_pass(metrics: list[dict[str, Any]]) -> bool:
-    """Deterministic metrics drive overall_pass; task_completion optional (env)."""
+    """Deterministic metrics drive overall_pass; task_completion optional (env).
+
+    A non-skipped metric fails overall_pass only when ``pass is False``. Metrics
+    scored without a configured threshold (e.g. gold_geometry / ocr_gold when
+    AGENT_EVAL_MIN_GOLD_F1 / AGENT_EVAL_MIN_OCR_F1 are unset) carry ``pass=None``
+    and count as pass — they are reported but not pass/fail gates.
+    """
     from app_eval_env import app_eval_task_completion_affects_overall
 
     include_task = app_eval_task_completion_affects_overall()
@@ -127,7 +136,7 @@ def _app_eval_overall_pass(metrics: list[dict[str, Any]]) -> bool:
             continue
         if not include_task and metric.get("name") == "task_completion":
             continue
-        if metric.get("pass") is not True:
+        if metric.get("pass") is False:
             return False
     return True
 
@@ -168,6 +177,12 @@ def score_app_post_run_metrics(
         _skipped(
             "tool_correctness",
             "Main app eval does not score tool correctness.",
+        )
+    )
+    results.append(
+        _skipped(
+            "policy_extraction",
+            "Main app surface has no tool calls; extraction compare is agentic-only.",
         )
     )
 

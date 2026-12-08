@@ -132,3 +132,27 @@ def test_app_overall_pass_includes_task_when_env_set(monkeypatch):
         {"name": "task_completion", "pass": False, "skipped": False},
     ]
     assert _app_eval_overall_pass(metrics) is False
+
+
+def test_app_overall_pass_none_counts_as_pass(monkeypatch):
+    # Metrics scored without a configured threshold carry pass=None and must
+    # not fail overall_pass; only an explicit pass=False fails.
+    monkeypatch.delenv("APP_EVAL_TASK_COMPLETION_AFFECTS_OVERALL", raising=False)
+    from post_run_app_eval import _app_eval_overall_pass
+
+    metrics = [
+        {"name": "policy_strict", "pass": True, "skipped": False},
+        {
+            "name": "gold_geometry",
+            "pass": None,
+            "skipped": False,
+        },  # no AGENT_EVAL_MIN_GOLD_F1 set
+        {"name": "ocr_gold", "pass": None, "skipped": False},
+        {"name": "tool_correctness", "pass": None, "skipped": True},
+    ]
+    assert _app_eval_overall_pass(metrics) is True
+
+    metrics_with_fail = metrics + [
+        {"name": "policy_extraction", "pass": False, "skipped": False}
+    ]
+    assert _app_eval_overall_pass(metrics_with_fail) is False

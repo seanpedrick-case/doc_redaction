@@ -2217,35 +2217,43 @@ def call_aws_bedrock(
 
     system_prompt_list = [{"text": system_prompt}]
 
+    # Anthropic reasoning models (Claude 5+) can burn the whole max_tokens budget
+    # on extended thinking and return a reasoning-only response (no text block),
+    # which used to crash response parsing with "list index out of range". This
+    # call is a structured JSON extraction task, so disable thinking for
+    # Anthropic models to guarantee a text block within budget.
+    extra_request_fields = None
+    if "anthropic" in (model_choice or "").lower():
+        extra_request_fields = {"thinking": {"type": "disabled"}}
+
     last_error = None
     for attempt in range(1, max_retries + 1):
         try:
             # The converse API call.
-            api_response = bedrock_runtime.converse(
-                modelId=model_choice,
-                messages=messages,
-                system=system_prompt_list,
-                inferenceConfig=inference_config,
-            )
+            converse_kwargs = {
+                "modelId": model_choice,
+                "messages": messages,
+                "system": system_prompt_list,
+                "inferenceConfig": inference_config,
+            }
+            if extra_request_fields:
+                converse_kwargs["additionalModelRequestFields"] = extra_request_fields
+            api_response = bedrock_runtime.converse(**converse_kwargs)
 
             output_message = api_response["output"]["message"]
 
-            if "reasoningContent" in output_message["content"][0]:
-                # Extract the reasoning text
-                output_message["content"][0]["reasoningContent"]["reasoningText"][
-                    "text"
-                ]
-
-                # Extract the output text
-                if assistant_prefill_added:
-                    text = assistant_prefill + output_message["content"][1]["text"]
-                else:
-                    text = output_message["content"][1]["text"]
-            else:
-                if assistant_prefill_added:
-                    text = assistant_prefill + output_message["content"][0]["text"]
-                else:
-                    text = output_message["content"][0]["text"]
+            # Content is a list of blocks (text / reasoningContent / toolUse ...);
+            # take the first text block instead of assuming fixed indices —
+            # reasoning-only or empty responses have no text block at [0]/[1]
+            # and previously raised "list index out of range" here.
+            content_blocks = output_message.get("content") or []
+            text = ""
+            for block in content_blocks:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    text = block["text"]
+                    break
+            if assistant_prefill_added:
+                text = assistant_prefill + text
 
             # The usage statistics are neatly provided in the 'usage' key.
             usage = api_response["usage"]

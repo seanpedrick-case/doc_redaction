@@ -15,7 +15,7 @@ import statistics
 import subprocess
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -80,18 +80,24 @@ def _agent_config_env_file() -> Path:
     return config_dir / "agent.env"
 
 
-def _env_file_values() -> dict[str, str]:
+def _env_file_values(*, include_agent_env: bool = True) -> dict[str, str]:
     """
     Values from the config env files: the app config file (APP_CONFIG_PATH or
     config/app_config.env) first, then config/agent.env (legacy pi_agent.env) as a
     lower-priority layer for agent-side variables like DOC_REDACTION_GRADIO_URL.
+    ``include_agent_env=False`` drops the agent.env layer entirely — used when the
+    selected surfaces are main-only, so agent-side defaults (e.g.
+    AGENT_LLAMA_BASE_URL) never leak into a run that will not use the agent LLM.
     """
     try:
         from dotenv import dotenv_values
     except ImportError:
         return {}
+    paths = [_app_config_env_file()]
+    if include_agent_env:
+        paths.append(_agent_config_env_file())
     values: dict[str, str] = {}
-    for path in (_app_config_env_file(), _agent_config_env_file()):
+    for path in paths:
         try:
             if not path.is_file():
                 continue
@@ -103,19 +109,19 @@ def _env_file_values() -> dict[str, str]:
     return values
 
 
-def _env_default(*names: str) -> str | None:
+def _env_default(*names: str, include_agent_env: bool = True) -> str | None:
     """
     Fallback value for a CLI flag: the first non-empty of ``names`` found in the
     real process environment (snapshot taken before project imports), then in the
-    config env files (app config, then agent.env). Returns None when unset, so
-    per-case gold settings stay in charge unless the user explicitly sets a flag
-    or env var.
+    config env files (app config, then agent.env unless ``include_agent_env`` is
+    False). Returns None when unset, so per-case gold settings stay in charge
+    unless the user explicitly sets a flag or env var.
     """
     for name in names:
         value = (_PRISTINE_ENV.get(name) or "").strip()
         if value:
             return value
-    file_values = _env_file_values()
+    file_values = _env_file_values(include_agent_env=include_agent_env)
     for name in names:
         value = (file_values.get(name) or "").strip()
         if value:
@@ -580,11 +586,40 @@ def _find_case_eval_summary(
     return None
 
 
+def _parse_pii_method_by_case(pairs: list[str] | None) -> dict[str, str]:
+    """Parse repeatable ``--pii-method-case CASE=PII_METHOD`` values into a dict."""
+    mapping: dict[str, str] = {}
+    for raw in pairs or []:
+        case, sep, method = raw.partition("=")
+        case = case.strip()
+        method = method.strip()
+        if not sep or not case or not method:
+            raise ValueError(
+                f"Invalid --pii-method-case {raw!r}; expected CASE=PII_METHOD "
+                "e.g. --pii-method-case difficult_ocr_professor_email_llm_pii='LLM (AWS Bedrock)'"
+            )
+        mapping[case] = method
+    return mapping
+
+
+def _apply_per_case_pii_method(
+    settings: Any,
+    case_name: str,
+    pii_method_by_case: dict[str, str] | None,
+) -> Any:
+    """Per-case PII method wins over the suite-wide --pii-method for this case."""
+    method = (pii_method_by_case or {}).get(case_name)
+    if not method:
+        return settings
+    return replace(settings, pii_identification_method=method)
+
+
 def _run_main_surface(
     case_dir: Path,
     suite_id: str,
     runs_root: Path,
     overrides: BenchmarkStackOverrides | None = None,
+    pii_method_by_case: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Redact via CLI then score with app post-run eval."""
     readiness = case_readiness(case_dir)
@@ -609,6 +644,7 @@ def _run_main_surface(
     settings = apply_benchmark_overrides(
         settings_from_json(str(settings_path)), overrides
     )
+    settings = _apply_per_case_pii_method(settings, case_dir.name, pii_method_by_case)
     pdf_path = resolve_gold_case_pdf(case_dir)
     out_dir = runs_root / "main" / case_dir.name
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1347,15 +1383,11 @@ def _suite_timing_rows(envelope: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def write_suite_summary_csv(
+def _suite_metric_rows(
     suite_id: str, outputs_dir: Path, envelope: dict[str, Any] | None = None
-) -> Path:
-    """Write ``<suite_id>_summary.csv`` aggregating metrics across the suite's tasks.
-
-    Includes per-metric stats (mean/std/min/max; true counts for bools) from
-    eval_run_summary.csv, plus ``duration`` rows when the suite envelope is
-    provided (per-surface task time, DeepEval judge time, suite total).
-    """
+) -> list[dict[str, Any]]:
+    """Aggregated metric rows for one suite: per-metric stats from
+    eval_run_summary.csv plus per-surface duration rows from the envelope."""
     try:
         from eval_run_summary_csv import default_summary_csv_path
 
@@ -1365,6 +1397,23 @@ def write_suite_summary_csv(
     rows = _suite_summary_rows(summary_csv, suite_id)
     if envelope is not None:
         rows.extend(_suite_timing_rows(envelope))
+    return rows
+
+
+def write_suite_summary_csv(
+    suite_id: str,
+    outputs_dir: Path,
+    envelope: dict[str, Any] | None = None,
+    rows: list[dict[str, Any]] | None = None,
+) -> Path:
+    """Write ``<suite_id>_summary.csv`` aggregating metrics across the suite's tasks.
+
+    Includes per-metric stats (mean/std/min/max; true counts for bools) from
+    eval_run_summary.csv, plus ``duration`` rows when the suite envelope is
+    provided (per-surface task time, DeepEval judge time, suite total).
+    """
+    if rows is None:
+        rows = _suite_metric_rows(suite_id, outputs_dir, envelope)
     try:
         from eval_run_summary_csv import app_version_from_pyproject
 
@@ -1379,6 +1428,146 @@ def write_suite_summary_csv(
             row.setdefault("app_version", app_version)
             writer.writerow({k: row.get(k, "") for k in _SUITE_SUMMARY_CSV_COLUMNS})
     print(f"Wrote suite summary CSV: {dest} ({len(rows)} metric rows)")
+    return dest
+
+
+# Standard identity/config columns prepended to every benchmark_run_summary.csv row.
+_BENCHMARK_RUN_SUMMARY_BASE_COLUMNS: tuple[str, ...] = (
+    "benchmark_suite_id",
+    "git_commit",
+    "app_version",
+    "surface",
+    "started_at_utc",
+    "finished_at_utc",
+    "total_duration_s",
+    "exit_code",
+    "qa_any_fail",
+    "orchestrator",
+    "ocr_method",
+    "pii_method",
+    "pii_llm_model",
+    "chosen_local_ocr_model",
+    "chosen_ocr_model",
+    "pii_method_by_case",
+    "doc_redaction_gradio_url",
+    "suite_total_duration_s",
+)
+
+
+def _normalize_benchmark_surface(surface: str) -> str:
+    """Map eval_run_summary.csv ``run_source`` labels and timing-row labels onto
+    the benchmark surface names (main / agent / harness). ``ALL`` (suite-level
+    timing) returns "" so its value can be folded into a per-row column."""
+    s = (surface or "").strip()
+    if s == "main_app":
+        return "main"
+    if s in ("benchmark_agent", "agent_gradio"):
+        return "agent"
+    if s == "benchmark_harness":
+        return "harness"
+    if s == "ALL":
+        return ""
+    return s
+
+
+def _benchmark_run_summary_base_row(
+    suite_id: str, envelope: dict[str, Any] | None
+) -> dict[str, Any]:
+    env = envelope or {}
+    overrides = env.get("stack_overrides") or {}
+    return {
+        "benchmark_suite_id": suite_id,
+        "git_commit": env.get("git_commit") or "",
+        "app_version": env.get("app_version") or "",
+        "started_at_utc": env.get("started_at_utc") or "",
+        "finished_at_utc": env.get("finished_at_utc") or "",
+        "total_duration_s": env.get("total_duration_s") or "",
+        "exit_code": env.get("exit_code") if env.get("exit_code") is not None else "",
+        "qa_any_fail": (
+            env.get("qa_any_fail") if env.get("qa_any_fail") is not None else ""
+        ),
+        "orchestrator": env.get("orchestrator") or "",
+        "ocr_method": overrides.get("text_extraction_method") or "",
+        "pii_method": overrides.get("pii_identification_method") or "",
+        "pii_llm_model": overrides.get("pii_llm_model") or "",
+        "chosen_local_ocr_model": overrides.get("chosen_local_ocr_model") or "",
+        "chosen_ocr_model": overrides.get("chosen_ocr_model") or "",
+        "pii_method_by_case": json.dumps(env.get("pii_method_by_case") or {}),
+        "doc_redaction_gradio_url": env.get("doc_redaction_gradio_url") or "",
+    }
+
+
+def append_benchmark_run_summary_csv(
+    suite_id: str,
+    outputs_dir: Path,
+    rows: list[dict[str, Any]],
+    envelope: dict[str, Any] | None = None,
+) -> Path:
+    """Append one wide row per surface to ``benchmark_run_summary.csv``.
+
+    Each row carries the suite's config (OCR/PII overrides, orchestrator, …) plus
+    every aggregated metric as ``<metric>`` (mean for numeric/duration, true_ratio
+    for bool) and ``<metric>__n``, so benchmark runs with different settings can be
+    compared across runs the same way ``eval_run_summary.csv`` compares single runs.
+    """
+    dest = outputs_dir / "benchmark_run_summary.csv"
+    base = _benchmark_run_summary_base_row(suite_id, envelope)
+
+    # Suite-level row (surface "ALL") first, so its value lands on every row.
+    for row in rows:
+        if _normalize_benchmark_surface(str(row.get("surface") or "")):
+            continue
+        if str(row.get("metric") or "") == "suite_total_duration_s":
+            value = row.get("mean")
+            base["suite_total_duration_s"] = "" if value is None else value
+
+    per_surface: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        surface = _normalize_benchmark_surface(str(row.get("surface") or ""))
+        metric = str(row.get("metric") or "")
+        kind = str(row.get("kind") or "")
+        value = row.get("true_ratio") if kind == "bool" else row.get("mean")
+        if not surface:
+            continue
+        out = per_surface.setdefault(surface, dict(base))
+        out["surface"] = surface
+        out.setdefault("app_version", row.get("app_version") or base["app_version"])
+        if not metric:
+            continue
+        out[metric] = "" if value is None else value
+        out[f"{metric}__n"] = row.get("n") or ""
+
+    fieldnames = list(_BENCHMARK_RUN_SUMMARY_BASE_COLUMNS)
+    for out in per_surface.values():
+        for key in out:
+            if key not in fieldnames:
+                fieldnames.append(key)
+
+    existing_rows: list[dict[str, str]] = []
+    rewrite = not dest.is_file()
+    if dest.is_file():
+        with dest.open(encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            existing_header = list(reader.fieldnames or [])
+            existing_rows = list(reader)
+        # Union the header so older files gain newly introduced metric columns.
+        if existing_header and any(k not in existing_header for k in fieldnames):
+            fieldnames = existing_header + [
+                k for k in fieldnames if k not in existing_header
+            ]
+            rewrite = True
+
+    with dest.open("w" if rewrite else "a", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        if rewrite:
+            writer.writeheader()
+            for row in existing_rows:
+                writer.writerow({k: row.get(k, "") for k in fieldnames})
+        for out in per_surface.values():
+            writer.writerow({k: out.get(k, "") for k in fieldnames})
+    print(
+        f"Appended {len(per_surface)} surface row(s) to benchmark run summary: {dest}"
+    )
     return dest
 
 
@@ -1450,6 +1639,7 @@ def run_benchmark_suite(
     fail_on_qa: bool,
     case_filter: str | None,
     stack_overrides: BenchmarkStackOverrides | None = None,
+    pii_method_by_case: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], int]:
     _apply_agent_env_for_agentic_surfaces(surfaces)
     git_commit = _git_commit_short()
@@ -1509,6 +1699,7 @@ def run_benchmark_suite(
         "surfaces": sorted(surfaces),
         "orchestrator": orchestrator,
         "stack_overrides": asdict(stack_overrides) if stack_overrides else {},
+        "pii_method_by_case": dict(pii_method_by_case or {}),
         "doc_redaction_gradio_url": (
             os.environ.get("DOC_REDACTION_GRADIO_URL") or ""
         ).strip()
@@ -1574,7 +1765,9 @@ def run_benchmark_suite(
 
         if "main" in surfaces:
             t0 = time.perf_counter()
-            main_rec = _run_main_surface(case_dir, suite_id, runs_root, stack_overrides)
+            main_rec = _run_main_surface(
+                case_dir, suite_id, runs_root, stack_overrides, pii_method_by_case
+            )
             main_rec["duration_s"] = round(time.perf_counter() - t0, 3)
             case_report["surfaces"]["main"] = main_rec
             max_technical, any_qa_fail = _accumulate_surface_outcome(
@@ -1624,8 +1817,16 @@ def run_benchmark_suite(
     out_json = outputs_dir / f"{suite_id}.json"
     envelope["report_path"] = str(out_json)
     try:
+        summary_rows = _suite_metric_rows(suite_id, outputs_dir, envelope)
         envelope["summary_csv_path"] = str(
-            write_suite_summary_csv(suite_id, outputs_dir, envelope=envelope)
+            write_suite_summary_csv(
+                suite_id, outputs_dir, envelope=envelope, rows=summary_rows
+            )
+        )
+        envelope["benchmark_run_summary_csv_path"] = str(
+            append_benchmark_run_summary_csv(
+                suite_id, outputs_dir, summary_rows, envelope=envelope
+            )
         )
     except Exception as exc:
         # Aggregation is best-effort: never fail the suite over the summary CSV.
@@ -1683,7 +1884,10 @@ class _RecordExplicitFlag(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
+    # include_agent_env=False (main-only surfaces): config/agent.env is not
+    # consulted for flag defaults, so agent-side values like
+    # AGENT_LLAMA_BASE_URL cannot leak into a run that never uses the agent LLM.
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--gold-root",
@@ -1701,23 +1905,39 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--orchestrator",
         choices=("langgraph", "pi", "both"),
-        default=_env_default("BENCHMARK_ORCHESTRATOR", "AGENT_ORCHESTRATOR")
+        default=_env_default(
+            "BENCHMARK_ORCHESTRATOR",
+            "AGENT_ORCHESTRATOR",
+            include_agent_env=include_agent_env,
+        )
         or "langgraph",
         help="Agent orchestrator (default: $BENCHMARK_ORCHESTRATOR / $AGENT_ORCHESTRATOR / langgraph).",
     )
     p.add_argument(
         "--provider",
-        default=_env_default("BENCHMARK_PROVIDER", "AGENT_DEFAULT_PROVIDER"),
+        default=_env_default(
+            "BENCHMARK_PROVIDER",
+            "AGENT_DEFAULT_PROVIDER",
+            include_agent_env=include_agent_env,
+        ),
         help="Agent LLM provider (default: $BENCHMARK_PROVIDER / $AGENT_DEFAULT_PROVIDER).",
     )
     p.add_argument(
         "--model",
-        default=_env_default("BENCHMARK_MODEL", "AGENT_DEFAULT_MODEL"),
+        default=_env_default(
+            "BENCHMARK_MODEL",
+            "AGENT_DEFAULT_MODEL",
+            include_agent_env=include_agent_env,
+        ),
         help="Agent LLM model (default: $BENCHMARK_MODEL / $AGENT_DEFAULT_MODEL).",
     )
     p.add_argument(
         "--gradio-url",
-        default=_env_default("BENCHMARK_GRADIO_URL", "DOC_REDACTION_GRADIO_URL"),
+        default=_env_default(
+            "BENCHMARK_GRADIO_URL",
+            "DOC_REDACTION_GRADIO_URL",
+            include_agent_env=include_agent_env,
+        ),
         help="URL of the running main doc_redaction app that the agent surface drives "
         "via gradio_client (sets DOC_REDACTION_GRADIO_URL). Default: "
         "$BENCHMARK_GRADIO_URL / $DOC_REDACTION_GRADIO_URL from the environment or "
@@ -1726,7 +1946,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--llm-base-url",
         default=_env_default(
-            "BENCHMARK_LLM_BASE_URL", "AGENT_LLAMA_BASE_URL", "OPENAI_BASE_URL"
+            "BENCHMARK_LLM_BASE_URL",
+            "AGENT_LLAMA_BASE_URL",
+            "OPENAI_BASE_URL",
+            include_agent_env=include_agent_env,
         ),
         help="Base URL of the OpenAI-compatible inference server serving the agent "
         "orchestrator LLM, e.g. the llama.cpp server for --provider llama-cpp "
@@ -1737,22 +1960,43 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--ocr-method",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_OCR_METHOD", "DEFAULT_TEXT_EXTRACTION_MODEL"),
+        default=_env_default(
+            "BENCHMARK_OCR_METHOD",
+            "DEFAULT_TEXT_EXTRACTION_MODEL",
+            include_agent_env=include_agent_env,
+        ),
         help="Override gold app_eval text_extraction_method / OCR for ALL surfaces "
         "(main, agent, harness) and ALL cases (default: $BENCHMARK_OCR_METHOD / "
         "$DEFAULT_TEXT_EXTRACTION_MODEL from the env or app config file).",
     )
     p.add_argument(
+        "--pii-method-case",
+        action="append",
+        default=[],
+        metavar="CASE=PII_METHOD",
+        help="Per-case PII method for the main surface, repeatable; wins over "
+        "--pii-method for that case only, e.g. "
+        "--pii-method-case difficult_ocr_professor_email_llm_pii='LLM (AWS Bedrock)'.",
+    )
+    p.add_argument(
         "--pii-method",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_PII_METHOD", "DEFAULT_PII_DETECTION_MODEL"),
+        default=_env_default(
+            "BENCHMARK_PII_METHOD",
+            "DEFAULT_PII_DETECTION_MODEL",
+            include_agent_env=include_agent_env,
+        ),
         help="Override gold pii_identification_method for ALL cases "
         "(default: $BENCHMARK_PII_METHOD / $DEFAULT_PII_DETECTION_MODEL).",
     )
     p.add_argument(
         "--pii-llm-model",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_PII_LLM_MODEL", "CLOUD_LLM_PII_MODEL_CHOICE"),
+        default=_env_default(
+            "BENCHMARK_PII_LLM_MODEL",
+            "CLOUD_LLM_PII_MODEL_CHOICE",
+            include_agent_env=include_agent_env,
+        ),
         help="Override the PII-detector LLM model (gold pii_llm_model) for ALL cases, "
         "e.g. the Bedrock / inference-server / local transformers model used when the "
         "PII method is an LLM route (default: $BENCHMARK_PII_LLM_MODEL / "
@@ -1761,7 +2005,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--chosen-local-ocr-model",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_LOCAL_OCR_MODEL", "DEFAULT_LOCAL_OCR_MODEL"),
+        default=_env_default(
+            "BENCHMARK_LOCAL_OCR_MODEL",
+            "DEFAULT_LOCAL_OCR_MODEL",
+            include_agent_env=include_agent_env,
+        ),
         help="Override local OCR engine for ALL cases on every surface (main, agent, "
         "harness). Accepts the main-surface names: tesseract, paddle, hybrid-paddle, "
         "hybrid-vlm, hybrid-paddle-vlm, hybrid-paddle-inference-server, vlm, "
@@ -1772,7 +2020,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--chosen-ocr-model",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_OCR_MODEL", "CLOUD_VLM_MODEL_CHOICE"),
+        default=_env_default(
+            "BENCHMARK_OCR_MODEL",
+            "CLOUD_VLM_MODEL_CHOICE",
+            include_agent_env=include_agent_env,
+        ),
         help="Override the VLM / inference-server / hybrid second-pass OCR model "
         "(gold chosen_ocr_model) for ALL cases, e.g. for hybrid-paddle-vlm or "
         "hybrid-paddle-inference-server (default: $BENCHMARK_OCR_MODEL / "
@@ -1781,7 +2033,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--app-config-path",
         action=_RecordExplicitFlag,
-        default=_env_default("BENCHMARK_APP_CONFIG_PATH", "APP_CONFIG_PATH"),
+        default=_env_default(
+            "BENCHMARK_APP_CONFIG_PATH",
+            "APP_CONFIG_PATH",
+            include_agent_env=include_agent_env,
+        ),
         help="Load this env file in a fresh process for main-app legs "
         "(default: $BENCHMARK_APP_CONFIG_PATH / $APP_CONFIG_PATH).",
     )
@@ -1813,8 +2069,26 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _preparse_surfaces(argv: list[str] | None) -> set[SurfaceChoice]:
+    """Best-effort early read of ``--surfaces`` so config/agent.env can be skipped
+    for flag defaults when only the main surface is selected. Parse problems are
+    ignored here; the full parser reports them properly."""
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--surfaces", default="agent,main")
+    raw_argv = argv if argv is not None else sys.argv[1:]
+    try:
+        known, _ = pre.parse_known_args(raw_argv)
+        return _parse_surfaces(known.surfaces)
+    except (SystemExit, ValueError):
+        return {"agent", "main"}
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    surfaces_early = _preparse_surfaces(argv)
+    # Main-only runs never touch the agent LLM, so agent.env must not supply
+    # defaults (e.g. AGENT_LLAMA_BASE_URL) that would then be fail-fast validated.
+    include_agent_env = bool({"agent", "harness"} & surfaces_early)
+    args = _build_parser(include_agent_env=include_agent_env).parse_args(argv)
     gold_root = (args.gold_root or default_gold_root()).resolve()
 
     if args.audit_only:
@@ -1839,11 +2113,11 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 2
 
-    if args.llm_base_url:
-        url_error = _validate_llm_base_url(args.llm_base_url)
-        if url_error:
-            print(url_error, file=sys.stderr)
-            return 2
+    try:
+        pii_method_by_case = _parse_pii_method_by_case(args.pii_method_case)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     # An explicitly typed --llm-base-url also overrides a stale OPENAI_BASE_URL
     # (shell/config), which the DeepEval judge prefers when USE_OPENAI_MODEL=1.
@@ -1851,6 +2125,16 @@ def main(argv: list[str] | None = None) -> int:
     llm_base_url_explicit = "--llm-base-url" in {
         tok.split("=", 1)[0] for tok in raw_argv if tok.startswith("--")
     }
+
+    # Fail-fast validate the agent-LLM URL only when an agentic surface will use
+    # it, or the user typed --llm-base-url explicitly. A main-only run can inherit
+    # OPENAI_BASE_URL from the app config (DeepEval judge / app VLM); that is not
+    # an agent endpoint and must not be connection-checked here.
+    if args.llm_base_url and (include_agent_env or llm_base_url_explicit):
+        url_error = _validate_llm_base_url(args.llm_base_url)
+        if url_error:
+            print(url_error, file=sys.stderr)
+            return 2
 
     _apply_gradio_url_env(args.gradio_url)
     _apply_llm_base_url_env(
@@ -1882,6 +2166,7 @@ def main(argv: list[str] | None = None) -> int:
             fail_on_qa=bool(args.fail_on_qa),
             case_filter=args.case_filter,
             stack_overrides=stack_overrides,
+            pii_method_by_case=pii_method_by_case,
         )
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)

@@ -8,7 +8,16 @@
     "UKPOSTCODE",
     "CUSTOM"
   ],
-  "chosen_redact_comprehend_entities": [],
+  "chosen_redact_comprehend_entities": [
+    "EMAIL",
+    "ADDRESS",
+    "NAME",
+    "PHONE",
+    "PASSPORT_NUMBER",
+    "UK_NATIONAL_INSURANCE_NUMBER",
+    "UK_NATIONAL_HEALTH_SERVICE_NUMBER",
+    "CUSTOM"
+  ],
   "chosen_llm_entities": [
     "EMAIL_ADDRESS",
     "STREET_ADDRESS",

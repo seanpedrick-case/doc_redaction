@@ -85,3 +85,110 @@ def test_already_agent_type_skips(monkeypatch):
     monkeypatch.setitem(rbs._PRISTINE_ENV, "APP_TYPE", "agent")
     rbs._apply_agent_env_for_agentic_surfaces({"agent"})
     assert os.environ[FLAG] == "0"
+
+
+AGENT_LLM_KEYS = ("BENCHMARK_LLM_BASE_URL", "AGENT_LLAMA_BASE_URL", "OPENAI_BASE_URL")
+
+
+@pytest.fixture
+def fake_config_env_files(tmp_path, monkeypatch):
+    """Hermetic app/agent config files: agent.env carries an agent-only
+    AGENT_LLAMA_BASE_URL that must not leak into main-only flag defaults."""
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    (cfg / "app_config.env").write_text(
+        "DEFAULT_PII_DETECTION_MODEL=spacy\n", encoding="utf-8"
+    )
+    (cfg / "agent.env").write_text(
+        "AGENT_LLAMA_BASE_URL=http://localhost:8006/v1\n"
+        "AGENT_DEFAULT_PROVIDER=llama-cpp\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rbs, "_app_config_env_file", lambda: cfg / "app_config.env")
+    monkeypatch.setattr(rbs, "_agent_config_env_file", lambda: cfg / "agent.env")
+    for key in AGENT_LLM_KEYS + ("BENCHMARK_PROVIDER", "AGENT_DEFAULT_PROVIDER"):
+        monkeypatch.delitem(rbs._PRISTINE_ENV, key, raising=False)
+    return cfg
+
+
+def test_main_only_parser_ignores_agent_env(fake_config_env_files):
+    args = rbs._build_parser(include_agent_env=False).parse_args(["--surfaces", "main"])
+    assert args.llm_base_url is None
+    assert args.provider is None
+
+
+def test_agentic_parser_reads_agent_env(fake_config_env_files):
+    args = rbs._build_parser(include_agent_env=True).parse_args(
+        ["--surfaces", "agent,main"]
+    )
+    assert args.llm_base_url == "http://localhost:8006/v1"
+    assert args.provider == "llama-cpp"
+
+
+def test_env_file_values_excludes_agent_layer(fake_config_env_files):
+    with_agent = rbs._env_file_values(include_agent_env=True)
+    without_agent = rbs._env_file_values(include_agent_env=False)
+    assert with_agent["AGENT_LLAMA_BASE_URL"] == "http://localhost:8006/v1"
+    assert "AGENT_LLAMA_BASE_URL" not in without_agent
+    # app config still applies in both cases
+    assert without_agent["DEFAULT_PII_DETECTION_MODEL"] == "spacy"
+
+
+def test_preparse_surfaces():
+    assert rbs._preparse_surfaces(["--surfaces", "main"]) == {"main"}
+    assert rbs._preparse_surfaces(["--surfaces=main"]) == {"main"}
+    assert rbs._preparse_surfaces(["--surfaces", "main,harness"]) == {"main", "harness"}
+    assert rbs._preparse_surfaces([]) == {"agent", "main"}
+    # unparseable input falls back to the safe default (agentic) so the full
+    # parser can report the real error
+    assert rbs._preparse_surfaces(["--surfaces", "bogus"]) == {"agent", "main"}
+
+
+def test_parse_pii_method_by_case():
+    pairs = [
+        "difficult_ocr_professor_email_llm_pii=LLM (AWS Bedrock)",
+        "some_case=AWS Comprehend",
+    ]
+    assert rbs._parse_pii_method_by_case(pairs) == {
+        "difficult_ocr_professor_email_llm_pii": "LLM (AWS Bedrock)",
+        "some_case": "AWS Comprehend",
+    }
+    assert rbs._parse_pii_method_by_case([]) == {}
+    assert rbs._parse_pii_method_by_case(None) == {}
+    with pytest.raises(ValueError):
+        rbs._parse_pii_method_by_case(["missing-equals"])
+    with pytest.raises(ValueError):
+        rbs._parse_pii_method_by_case(["=AWS Comprehend"])
+
+
+def test_pii_method_case_flag_parses():
+    args = rbs._build_parser(include_agent_env=False).parse_args(
+        [
+            "--surfaces",
+            "main",
+            "--pii-method-case",
+            "difficult_ocr_professor_email_llm_pii=LLM (AWS Bedrock)",
+        ]
+    )
+    assert rbs._parse_pii_method_by_case(args.pii_method_case) == {
+        "difficult_ocr_professor_email_llm_pii": "LLM (AWS Bedrock)"
+    }
+
+
+def test_apply_per_case_pii_method():
+    from dataclasses import replace
+
+    from derive_app_eval_instructions import AppEvalRedactionSettings
+
+    base = AppEvalRedactionSettings(pii_identification_method="AWS Comprehend")
+    mapping = {"case_a": "LLM (AWS Bedrock)"}
+    overridden = rbs._apply_per_case_pii_method(base, "case_a", mapping)
+    assert overridden.pii_identification_method == "LLM (AWS Bedrock)"
+    # original untouched (frozen dataclass semantics via replace)
+    assert base.pii_identification_method == "AWS Comprehend"
+    # other cases keep the suite-wide method
+    kept = rbs._apply_per_case_pii_method(base, "case_b", mapping)
+    assert kept.pii_identification_method == "AWS Comprehend"
+    # no mapping -> unchanged object
+    assert rbs._apply_per_case_pii_method(base, "case_a", None) is base
+    assert replace(base).pii_identification_method == "AWS Comprehend"
