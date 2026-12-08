@@ -719,7 +719,7 @@ services:
       - --n-gpu-layers
       - "-1"
       - --ctx-size
-      - "131072"
+      - "262144"
       - --load-mode
       - "mmap"
       - --lazy-mode
@@ -757,7 +757,7 @@ services:
       - --image_min_tokens
       - "300"
       - --parallel
-      - "1"
+      - "2"
       - --cache-type-k
       - "q8_0"
       - --cache-type-v

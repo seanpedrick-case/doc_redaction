@@ -809,11 +809,15 @@ def _score_deepeval_metric(
         return row
     except Exception as exc:
         duration_s = round(time.perf_counter() - judge_start, 3)
-        print(f"[deepeval] {name}: ERROR after {duration_s}s: {exc}", flush=True)
+        # httpx/openai wrap the real cause (ECONNREFUSED vs proxy refusal etc.);
+        # surface the chain so "Connection error." is diagnosable.
+        cause = exc.__cause__ or exc.__context__
+        detail = f"{exc} (cause: {cause!r})" if cause else str(exc)
+        print(f"[deepeval] {name}: ERROR after {duration_s}s: {detail}", flush=True)
         if name == "tool_correctness":
             fallback = _deterministic_tool_match(gold_case_dir, tool_args)
             fallback["reason"] = (
-                f"{fallback.get('reason', '')} (DeepEval: {exc})".strip()
+                f"{fallback.get('reason', '')} (DeepEval: {detail})".strip()
             )
             fallback["duration_s"] = duration_s
             return fallback
@@ -822,7 +826,7 @@ def _score_deepeval_metric(
             "pass": False,
             "skipped": False,
             "score": 0.0,
-            "reason": str(exc),
+            "reason": detail,
             "duration_s": duration_s,
         }
 

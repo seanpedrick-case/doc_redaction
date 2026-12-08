@@ -208,6 +208,102 @@ def _build_amazon_bedrock_judge() -> Any | None:
         return None
 
 
+def _local_judge_generation_kwargs() -> dict[str, Any]:
+    """
+    Extra request-body kwargs for a local OpenAI-compatible judge.
+
+    Returns ``{"extra_body": {...}}`` because the OpenAI SDK's
+    ``chat.completions.create()`` rejects unknown top-level kwargs
+    (``TypeError: got an unexpected keyword argument``) — server-specific
+    fields must ride in ``extra_body``. The default body disables thinking
+    via llama.cpp's per-request ``chat_template_kwargs`` (templates that
+    don't use the flag ignore it): hybrid reasoning models such as Qwen4
+    can otherwise spend the whole per-attempt timeout in chain-of-thought.
+    Set ``DEEPEVAL_LOCAL_DISABLE_THINKING=0`` to keep thinking, or
+    ``DEEPEVAL_LOCAL_GENERATION_KWARGS`` to a JSON object for a wholesale
+    override of the extra body (e.g. ``{"max_tokens": 4096}``).
+    """
+    raw = (os.environ.get("DEEPEVAL_LOCAL_GENERATION_KWARGS") or "").strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            extra: dict[str, Any] = {}
+        else:
+            extra = parsed if isinstance(parsed, dict) else {}
+    else:
+        disabled = (
+            (os.environ.get("DEEPEVAL_LOCAL_DISABLE_THINKING") or "").strip().lower()
+        )
+        if disabled in {"0", "false", "no", "off"}:
+            extra = {}
+        else:
+            extra = {"chat_template_kwargs": {"enable_thinking": False}}
+    return {"extra_body": extra} if extra else {}
+
+
+def _local_judge_trust_env() -> bool:
+    """
+    Whether the local judge's HTTP client honors proxy env vars.
+
+    Defaults to False: a stray ``HTTP(S)_PROXY``/``ALL_PROXY`` in the shell
+    makes httpx route ``localhost`` judge calls through the proxy, which
+    fails with ``ConnectError('All connection attempts failed')`` even though
+    the model server is up. Set ``DEEPEVAL_LOCAL_TRUST_ENV=1`` to honor them.
+    """
+    return (os.environ.get("DEEPEVAL_LOCAL_TRUST_ENV") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+_NO_PROXY_LOCAL_MODEL_CLS: Any | None = None
+
+
+def _no_proxy_local_model_cls() -> Any:
+    """
+    A ``LocalModel`` subclass whose httpx client ignores proxy env vars.
+
+    DeepEval's ``LocalModel._build_client`` passes the same kwargs to the sync
+    ``OpenAI`` and async ``AsyncOpenAI`` constructors, so a single
+    ``http_client`` kwarg cannot serve both (the async one requires an
+    ``httpx.AsyncClient``). Overriding ``_build_client`` lets us build the
+    correct ``trust_env=False`` client per mode. Set
+    ``DEEPEVAL_LOCAL_TRUST_ENV=1`` to keep the SDK default (honor proxies).
+    """
+    global _NO_PROXY_LOCAL_MODEL_CLS
+    if _NO_PROXY_LOCAL_MODEL_CLS is not None:
+        return _NO_PROXY_LOCAL_MODEL_CLS
+    from deepeval.models import LocalModel
+    from openai import AsyncOpenAI
+
+    class _NoProxyLocalModel(LocalModel):
+        def _build_client(self, cls):
+            if _local_judge_trust_env():
+                return super()._build_client(cls)
+            import httpx
+            from deepeval.models.utils import require_secret_api_key
+
+            key = require_secret_api_key(
+                self.local_model_api_key,
+                provider_label="Local",
+                env_var_name="LOCAL_MODEL_API_KEY",
+                param_hint="`api_key` to LocalModel(...)",
+            )
+            http_cls = httpx.AsyncClient if cls is AsyncOpenAI else httpx.Client
+            return cls(
+                api_key=key,
+                base_url=self.base_url,
+                http_client=http_cls(trust_env=False),
+                **self._client_kwargs(),
+            )
+
+    _NO_PROXY_LOCAL_MODEL_CLS = _NoProxyLocalModel
+    return _NoProxyLocalModel
+
+
 def _deepeval_judge_model() -> Any | None:
     """Judge for DeepEval 4.x metrics (Bedrock, OpenAI-compatible local, or OpenAI)."""
     if _should_try_bedrock_judge():
@@ -216,7 +312,7 @@ def _deepeval_judge_model() -> Any | None:
             return bedrock
 
     try:
-        from deepeval.models import LocalModel, OpenAIModel
+        from deepeval.models import OpenAIModel
     except ImportError:
         return None
 
@@ -234,7 +330,12 @@ def _deepeval_judge_model() -> Any | None:
         if not base_url:
             return None
         api_key = (os.environ.get("LOCAL_MODEL_API_KEY") or "local").strip()
-        return LocalModel(model=model_name, base_url=base_url, api_key=api_key)
+        return _no_proxy_local_model_cls()(
+            model=model_name,
+            base_url=base_url,
+            api_key=api_key,
+            generation_kwargs=_local_judge_generation_kwargs(),
+        )
 
     if _env_truthy("USE_OPENAI_MODEL"):
         base_url = (os.environ.get("OPENAI_BASE_URL") or "").strip()
@@ -242,7 +343,12 @@ def _deepeval_judge_model() -> Any | None:
             base_url = _agent_llama_base_url()
         api_key = (os.environ.get("OPENAI_API_KEY") or "local").strip()
         if base_url:
-            return LocalModel(model=model_name, base_url=base_url, api_key=api_key)
+            return _no_proxy_local_model_cls()(
+                model=model_name,
+                base_url=base_url,
+                api_key=api_key,
+                generation_kwargs=_local_judge_generation_kwargs(),
+            )
         if api_key:
             return OpenAIModel(model=model_name)
 

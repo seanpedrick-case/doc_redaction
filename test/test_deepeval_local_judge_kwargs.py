@@ -1,0 +1,134 @@
+"""Tests for no-thinking generation kwargs on local DeepEval judges."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+_EVAL = Path(__file__).resolve().parents[1] / "agent-redact" / "eval"
+if str(_EVAL) not in sys.path:
+    sys.path.insert(0, str(_EVAL))
+
+from deepeval_metrics import (  # noqa: E402
+    _deepeval_judge_model,
+    _local_judge_generation_kwargs,
+)
+
+_ENV_KEYS = (
+    "USE_BEDROCK_JUDGE",
+    "DEEPEVAL_USE_BEDROCK",
+    "USE_OPENAI_MODEL",
+    "USE_LOCAL_MODEL",
+    "AGENT_DEFAULT_PROVIDER",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_MODEL_NAME",
+    "LOCAL_MODEL_BASE_URL",
+    "LOCAL_MODEL_NAME",
+    "DEEPEVAL_LOCAL_GENERATION_KWARGS",
+    "DEEPEVAL_LOCAL_DISABLE_THINKING",
+)
+
+
+def _clear_env(monkeypatch):
+    for key in _ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_default_disables_thinking_via_extra_body(monkeypatch):
+    _clear_env(monkeypatch)
+    assert _local_judge_generation_kwargs() == {
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}
+    }
+
+
+def test_thinking_opt_out(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("DEEPEVAL_LOCAL_DISABLE_THINKING", "0")
+    assert _local_judge_generation_kwargs() == {}
+
+
+def test_json_override_wrapped_in_extra_body(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv(
+        "DEEPEVAL_LOCAL_GENERATION_KWARGS",
+        json.dumps(
+            {"max_tokens": 2048, "chat_template_kwargs": {"enable_thinking": False}}
+        ),
+    )
+    kwargs = _local_judge_generation_kwargs()
+    assert kwargs == {
+        "extra_body": {
+            "max_tokens": 2048,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+    }
+
+
+def test_invalid_json_override_yields_empty(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("DEEPEVAL_LOCAL_GENERATION_KWARGS", "{not json")
+    assert _local_judge_generation_kwargs() == {}
+
+
+def test_kwargs_are_accepted_by_openai_sdk_create(monkeypatch):
+    """The generation kwargs must be valid ``chat.completions.create`` parameters."""
+    _clear_env(monkeypatch)
+    import inspect
+
+    from openai.resources.chat.completions import Completions
+
+    sig = inspect.signature(Completions.create)
+    for key in _local_judge_generation_kwargs():
+        assert key in sig.parameters, f"create() rejects {key!r}"
+
+
+def test_openai_compatible_judge_carries_kwargs(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8006/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "local")
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
+    judge = _deepeval_judge_model()
+    assert judge is not None
+    assert judge.generation_kwargs.get("extra_body") == {
+        "chat_template_kwargs": {"enable_thinking": False}
+    }
+
+
+def test_local_model_judge_carries_kwargs(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("USE_LOCAL_MODEL", "1")
+    monkeypatch.setenv("LOCAL_MODEL_BASE_URL", "http://localhost:8006/v1")
+    monkeypatch.setenv("LOCAL_MODEL_NAME", "some-local-model")
+    judge = _deepeval_judge_model()
+    assert judge is not None
+    assert judge.generation_kwargs.get("extra_body") == {
+        "chat_template_kwargs": {"enable_thinking": False}
+    }
+
+
+def test_local_judge_ignores_proxy_env_by_default(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # dead proxy
+    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "local")
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
+    judge = _deepeval_judge_model()
+    assert judge is not None
+    assert judge.load_model(async_mode=False)._client.trust_env is False
+    assert judge.load_model(async_mode=True)._client.trust_env is False
+
+
+def test_local_judge_trust_env_opt_in(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("DEEPEVAL_LOCAL_TRUST_ENV", "1")
+    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "local")
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
+    judge = _deepeval_judge_model()
+    assert judge.load_model(async_mode=False)._client.trust_env is True
+    assert judge.load_model(async_mode=True)._client.trust_env is True

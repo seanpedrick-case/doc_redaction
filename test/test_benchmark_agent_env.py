@@ -192,3 +192,89 @@ def test_apply_per_case_pii_method():
     # no mapping -> unchanged object
     assert rbs._apply_per_case_pii_method(base, "case_a", None) is base
     assert replace(base).pii_identification_method == "AWS Comprehend"
+
+
+def _fake_validator(bad_urls):
+    def validate(url, *, timeout_s=5.0):
+        return None if url not in bad_urls else f"unreachable: {url}"
+
+    return validate
+
+
+def test_repair_openai_base_url_swaps_unreachable_shell_value(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
+    written = rbs._repair_openai_base_url_for_host(
+        include_agent_env=True,
+        validator=_fake_validator({"http://llama-inference:8080/v1"}),
+    )
+    assert written == "http://localhost:8001/v1"
+    assert os.environ["OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+
+
+def test_repair_openai_base_url_keeps_reachable_value(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
+    written = rbs._repair_openai_base_url_for_host(
+        include_agent_env=True, validator=_fake_validator(set())
+    )
+    assert written is None
+    assert os.environ["OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+
+
+def test_repair_openai_base_url_noop_for_main_only(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
+    written = rbs._repair_openai_base_url_for_host(
+        include_agent_env=False,
+        validator=_fake_validator({"http://llama-inference:8080/v1"}),
+    )
+    assert written is None
+    assert os.environ["OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+
+
+def test_repair_openai_base_url_noop_when_both_unreachable(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:9999/v1")
+    written = rbs._repair_openai_base_url_for_host(
+        include_agent_env=True,
+        validator=_fake_validator(
+            {"http://llama-inference:8080/v1", "http://localhost:9999/v1"}
+        ),
+    )
+    assert written is None
+    assert os.environ["OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+
+
+def test_parser_accepts_openai_base_url_flag():
+    parser = rbs._build_parser(include_agent_env=True)
+    args = parser.parse_args(["--openai-base-url", "http://localhost:8001/v1"])
+    assert args.openai_base_url == "http://localhost:8001/v1"
+
+
+def test_openai_base_url_override_forces_env(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    # Reachable loopback URL passes validation without network dependence.
+    err = rbs._apply_openai_base_url_override("http://127.0.0.1:9/v1", explicit=True)
+    # Port 9 is almost certainly closed -> validation error, env untouched.
+    assert err is not None
+    assert os.environ["OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+
+
+def test_openai_base_url_override_noop_when_not_explicit(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    err = rbs._apply_openai_base_url_override(
+        "http://localhost:8001/v1", explicit=False
+    )
+    assert err is None
+    assert os.environ["OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+
+
+def test_openai_base_url_override_sets_env_on_success(monkeypatch):
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setattr(
+        rbs, "_validate_llm_base_url", lambda url, *, timeout_s=5.0: None
+    )
+    err = rbs._apply_openai_base_url_override("http://localhost:8001/v1", explicit=True)
+    assert err is None
+    assert os.environ["OPENAI_BASE_URL"] == "http://localhost:8001/v1"
