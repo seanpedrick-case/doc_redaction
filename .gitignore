@@ -16,6 +16,7 @@ tools/__pycache__/*
 old_code/*
 tesseract/*
 poppler/*
+build/
 build/*
 dist/*
 build_deps/*

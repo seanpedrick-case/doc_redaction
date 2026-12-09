@@ -15,8 +15,29 @@ from typing import Optional, Union
 
 logger = logging.getLogger(__name__)
 
+
+def _find_repo_root(start: Path, max_up: int = 8) -> Path:
+    """Find the app repo root from a starting file path.
+
+    Normally the parent of ``tools/``. If this module was imported from a stale
+    build artifact (e.g. ``build/lib/tools/secure_path_utils.py``), walk up until
+    a directory containing both ``pyproject.toml`` and ``tools/config.py`` is
+    found, so path validation never treats ``build/lib`` as the app repo.
+    """
+    candidate = start.resolve().parent.parent
+    for _ in range(max_up):
+        if (candidate / "pyproject.toml").is_file() and (
+            candidate / "tools" / "config.py"
+        ).is_file():
+            return candidate
+        if candidate.parent == candidate:
+            break
+        candidate = candidate.parent
+    return start.resolve().parent.parent
+
+
 # Repo root (parent of ``tools/``) for resolving relative IO paths.
-_REDACTION_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REDACTION_REPO_ROOT = _find_repo_root(Path(__file__))
 
 
 def sanitize_filename(filename: str, max_length: int = 255) -> str:

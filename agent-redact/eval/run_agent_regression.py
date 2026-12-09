@@ -49,6 +49,18 @@ def _ensure_agent_imports() -> tuple[Path, Path, Path]:
             sys.path.insert(0, text)
     if str(eval_dir) not in sys.path:
         sys.path.insert(0, str(eval_dir))
+    # Guard against a stale build artifact (e.g. build/lib/tools) shadowing the
+    # real tools package: if tools was already imported from outside the repo,
+    # drop it so the next import resolves to the repo copy. Otherwise
+    # secure_path_utils would treat build/lib as the app repo root and reject
+    # all real paths ("Path must be under the app repo, ...").
+    stale = sys.modules.get("tools")
+    if stale is not None and getattr(stale, "__file__", ""):
+        if not Path(stale.__file__).resolve().is_relative_to(repo_root.resolve()):
+            for name in [
+                m for m in sys.modules if m == "tools" or m.startswith("tools.")
+            ]:
+                del sys.modules[name]
     return repo_root, agent_redact, eval_dir
 
 
