@@ -62,6 +62,7 @@ from tools.config import (
     EFFICIENT_OCR_MIN_IMAGE_COVERAGE_FRACTION,
     EFFICIENT_OCR_MIN_WORDS,
     GEMINI_VLM_TEXT_EXTRACT_OPTION,
+    GLINER_DETERMINISTIC_ENTITIES,
     GLINER_PII_OPTION,
     HYBRID_TEXTRACT_BEDROCK_VLM,
     HYBRID_TEXTRACT_BEDROCK_VLM_CONFIDENCE_THRESHOLD,
@@ -6204,14 +6205,27 @@ def redact_image_pdf(
     form_key_value_results_list_df = pd.DataFrame()
     textract_json_file_path = ""
     textract_client_not_found = False
+    # In GLiNER mode the spaCy/Presidio analyser is only needed for the
+    # deterministic regex/rule entities (GLINER_DETERMINISTIC_ENTITIES)
+    _gliner_deterministic_selected = (
+        pii_identification_method == GLINER_PII_OPTION
+        and any(
+            str(e) in GLINER_DETERMINISTIC_ENTITIES
+            for e in (chosen_redact_entities or [])
+        )
+    )
     if pii_identification_method == GLINER_PII_OPTION:
-        # GLiNER is zero-shot: no spaCy/Presidio analyser needed. Register any
-        # custom deny-list terms as extra GLiNER labels instead of Presidio
-        # custom recognizers.
         from tools.gliner_engine import set_gliner_custom_terms
 
-        set_gliner_custom_terms(in_deny_list)
-    else:
+        if not _gliner_deterministic_selected:
+            # Pure GLiNER fallback: register deny-list terms as extra GLiNER labels
+            # (when the spaCy analyser is created, CUSTOM/CUSTOM_FUZZY handle them)
+            set_gliner_custom_terms(in_deny_list)
+            nlp_analyser = None
+        else:
+            set_gliner_custom_terms([])
+
+    if pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected:
         # Try updating the supported languages for the spacy analyser
         try:
             nlp_analyser = create_nlp_analyser(
@@ -6228,7 +6242,9 @@ def redact_image_pdf(
             raise Exception(f"Error creating nlp_analyser for {language}: {e}")
 
     # Update custom word list analyser object with any new words that have been added to the custom deny list
-    if in_deny_list and pii_identification_method != GLINER_PII_OPTION:
+    if in_deny_list and (
+        pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected
+    ):
         nlp_analyser.registry.remove_recognizer("CUSTOM")
         new_custom_recogniser = custom_word_list_recogniser(in_deny_list)
         nlp_analyser.registry.add_recognizer(new_custom_recogniser)
@@ -11426,14 +11442,27 @@ def redact_text_pdf(
         out_message = "Connection to AWS Comprehend service not found."
         raise Exception(out_message)
 
+    # In GLiNER mode the spaCy/Presidio analyser is only needed for the
+    # deterministic regex/rule entities (GLINER_DETERMINISTIC_ENTITIES)
+    _gliner_deterministic_selected = (
+        pii_identification_method == GLINER_PII_OPTION
+        and any(
+            str(e) in GLINER_DETERMINISTIC_ENTITIES
+            for e in (chosen_redact_entities or [])
+        )
+    )
     if pii_identification_method == GLINER_PII_OPTION:
-        # GLiNER is zero-shot: no spaCy/Presidio analyser needed. Register any
-        # custom deny-list terms as extra GLiNER labels instead of Presidio
-        # custom recognizers.
         from tools.gliner_engine import set_gliner_custom_terms
 
-        set_gliner_custom_terms(in_deny_list)
-    else:
+        if not _gliner_deterministic_selected:
+            # Pure GLiNER fallback: register deny-list terms as extra GLiNER labels
+            # (when the spaCy analyser is created, CUSTOM/CUSTOM_FUZZY handle them)
+            set_gliner_custom_terms(in_deny_list)
+            nlp_analyser = None
+        else:
+            set_gliner_custom_terms([])
+
+    if pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected:
         # Try updating the supported languages for the spacy analyser
         try:
             nlp_analyser = create_nlp_analyser(
@@ -11450,7 +11479,9 @@ def redact_text_pdf(
             raise Exception(f"Error creating nlp_analyser for {language}: {e}")
 
     # Update custom word list analyser object with any new words that have been added to the custom deny list
-    if in_deny_list and pii_identification_method != GLINER_PII_OPTION:
+    if in_deny_list and (
+        pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected
+    ):
         nlp_analyser.registry.remove_recognizer("CUSTOM")
         new_custom_recogniser = custom_word_list_recogniser(in_deny_list)
         nlp_analyser.registry.add_recognizer(new_custom_recogniser)

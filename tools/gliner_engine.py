@@ -23,6 +23,7 @@ from presidio_analyzer import RecognizerResult
 
 from tools.config import (
     GLINER_BATCH_SIZE,
+    GLINER_DETERMINISTIC_ENTITIES,
     GLINER_DEVICE,
     GLINER_LABEL_MAP,
     GLINER_MAX_WORDS_PER_CHUNK,
@@ -100,6 +101,28 @@ def gliner_labels_for_entities(entities: Optional[List[str]]) -> List[str]:
             _add(term)
 
     return labels
+
+
+def split_entities_for_gliner(
+    entities: Optional[List[str]],
+) -> Tuple[List[str], List[str]]:
+    """Split chosen entities into (gliner_entities, deterministic_entities).
+
+    Deterministic entities (GLINER_DETERMINISTIC_ENTITIES: regex/rule-based
+    recognizers such as TITLES, STREETNAME, UKPOSTCODE, and the word-list /
+    fuzzy CUSTOM, CUSTOM_FUZZY) are routed to the spaCy/Presidio analyser even
+    when the GLiNER method is selected, because they are pattern rules rather
+    than learned NER tags.
+    """
+    deterministic = {str(e) for e in (GLINER_DETERMINISTIC_ENTITIES or [])}
+    gliner_entities = []
+    deterministic_entities = []
+    for entity in entities or []:
+        if str(entity) in deterministic:
+            deterministic_entities.append(str(entity))
+        else:
+            gliner_entities.append(str(entity))
+    return gliner_entities, deterministic_entities
 
 
 def _get_gliner_model():
@@ -213,8 +236,22 @@ def analyze_text_gliner(
                 )
             )
 
-    # Prefer batch prediction over chunks when the installed gliner supports it
+    # Prefer batched inference over chunks. Newer gliner releases expose
+    # model.inference(texts, labels, ...); older ones only have the deprecated
+    # batch_predict_entities or per-text predict_entities.
     chunk_texts = [c for _, c in chunks]
+    if len(chunks) > 1 and hasattr(model, "inference"):
+        try:
+            batched = model.inference(
+                chunk_texts, labels, threshold=threshold, batch_size=GLINER_BATCH_SIZE
+            )
+        except TypeError:
+            # Some versions don't accept batch_size
+            batched = model.inference(chunk_texts, labels, threshold=threshold)
+        for (chunk_offset, _), chunk_entities in zip(chunks, batched):
+            _collect(chunk_offset, chunk_entities)
+        return results
+
     if len(chunks) > 1 and hasattr(model, "batch_predict_entities"):
         try:
             batched = model.batch_predict_entities(

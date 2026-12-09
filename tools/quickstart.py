@@ -9,9 +9,12 @@ from tools.config import (
     AWS_LLM_PII_OPTION,
     AWS_PII_OPTION,
     CHOSEN_COMPREHEND_ENTITIES,
+    CHOSEN_GLINER_ENTITIES,
     CHOSEN_LLM_ENTITIES,
     CHOSEN_REDACT_ENTITIES,
     DEFAULT_PII_DETECTION_MODEL,
+    FULL_ENTITY_LIST,
+    FULL_GLINER_ENTITY_LIST,
     GLINER_PII_OPTION,
     INFERENCE_SERVER_PII_OPTION,
     LOCAL_OCR_MODEL_TEXT_EXTRACT_OPTION,
@@ -916,8 +919,8 @@ def handle_main_pii_method_selection(pii_method):
             gr.update(visible=False),  # llm_custom_instructions
         )
 
-    # Check if method is Local or GLiNER (both use the local entity list)
-    show_local_entities = pii_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
+    # Check if method is Local or GLiNER (both use the local entity dropdown; GLiNER
+    # offers the Comprehend-based FULL_GLINER_ENTITY_LIST as choices)
     # Check if method is AWS Comprehend
     show_comprehend_entities = pii_method == AWS_PII_OPTION
     # Check if method is an LLM option
@@ -927,8 +930,17 @@ def handle_main_pii_method_selection(pii_method):
         or pii_method == AWS_LLM_PII_OPTION
     )
 
+    if pii_method == GLINER_PII_OPTION:
+        local_entities_update = gr.update(
+            visible=True, choices=FULL_GLINER_ENTITY_LIST, value=CHOSEN_GLINER_ENTITIES
+        )
+    elif pii_method == LOCAL_PII_OPTION:
+        local_entities_update = gr.update(visible=True, choices=FULL_ENTITY_LIST)
+    else:
+        local_entities_update = gr.update(visible=False)
+
     return (
-        gr.update(visible=show_local_entities),  # local_entities
+        local_entities_update,  # local_entities
         gr.update(visible=show_comprehend_entities),  # comprehend_entities
         gr.update(visible=is_llm_method),  # llm_entities
         gr.update(visible=is_llm_method),  # llm_custom_instructions

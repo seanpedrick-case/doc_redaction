@@ -179,6 +179,7 @@ from tools.config import (
     AZURE_OPENAI_INFERENCE_ENDPOINT,
     BEDROCK_VLM_TEXT_EXTRACT_OPTION,
     CHOSEN_COMPREHEND_ENTITIES,
+    CHOSEN_GLINER_ENTITIES,
     CHOSEN_LLM_ENTITIES,
     CHOSEN_LLM_PII_INFERENCE_METHOD,
     CHOSEN_LOCAL_MODEL_INTRO_TEXT,
@@ -267,6 +268,7 @@ from tools.config import (
     FILL_SCREEN_WIDTH,
     FULL_COMPREHEND_ENTITY_LIST,
     FULL_ENTITY_LIST,
+    FULL_GLINER_ENTITY_LIST,
     FULL_LLM_ENTITY_LIST,
     GEMINI_API_KEY,
     GET_COST_CODES,
@@ -689,8 +691,16 @@ walkthrough_file_input = gr.File(
 )
 
 walkthrough_in_redact_entities = gr.Dropdown(
-    value=CHOSEN_REDACT_ENTITIES,
-    choices=FULL_ENTITY_LIST,
+    value=(
+        CHOSEN_GLINER_ENTITIES
+        if default_pii_method == GLINER_PII_OPTION
+        else CHOSEN_REDACT_ENTITIES
+    ),
+    choices=(
+        FULL_GLINER_ENTITY_LIST
+        if default_pii_method == GLINER_PII_OPTION
+        else FULL_ENTITY_LIST
+    ),
     multiselect=True,
     label="Local PII identification model (click empty space in box for full list)",
     visible=initial_show_local_entities,
@@ -927,8 +937,16 @@ pii_identification_method_drop = gr.Radio(
 )
 
 in_redact_entities = gr.Dropdown(
-    value=CHOSEN_REDACT_ENTITIES,
-    choices=FULL_ENTITY_LIST,
+    value=(
+        CHOSEN_GLINER_ENTITIES
+        if default_pii_method == GLINER_PII_OPTION
+        else CHOSEN_REDACT_ENTITIES
+    ),
+    choices=(
+        FULL_GLINER_ENTITY_LIST
+        if default_pii_method == GLINER_PII_OPTION
+        else FULL_ENTITY_LIST
+    ),
     multiselect=True,
     label="Local PII identification model (click empty space in box for full list)",
     visible=initial_show_local_entities,
