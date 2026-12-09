@@ -132,7 +132,7 @@ def test_incomplete_after_review_csv_write_without_apply():
 
 
 def test_langgraph_trace_config_includes_session_metadata():
-    from eval.arize_monitoring import arize_session_id, langgraph_trace_config
+    from app_evals.arize_monitoring import arize_session_id, langgraph_trace_config
 
     assert arize_session_id(None) is None
     assert arize_session_id("  ") is None

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 _EVAL = Path(__file__).resolve().parent
-_REPO = _EVAL.parents[1]
+_REPO = _EVAL.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 if str(_EVAL) not in sys.path:

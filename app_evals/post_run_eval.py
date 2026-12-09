@@ -139,7 +139,7 @@ def write_session_post_run_eval(
     ``eval_task_context``).
     """
     try:
-        from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+        from app_evals.arize_monitoring import agent_eval_deepeval_tracing_enabled
     except ImportError:
         from arize_monitoring import agent_eval_deepeval_tracing_enabled
 

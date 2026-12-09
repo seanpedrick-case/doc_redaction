@@ -92,7 +92,7 @@ def agent_eval_run_summary_csv_enabled() -> bool:
     if raw in {"1", "true", "yes", "on"}:
         return True
     try:
-        from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+        from app_evals.arize_monitoring import agent_eval_deepeval_tracing_enabled
     except ImportError:
         from arize_monitoring import agent_eval_deepeval_tracing_enabled
 

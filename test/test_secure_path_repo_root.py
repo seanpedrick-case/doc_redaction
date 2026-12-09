@@ -62,7 +62,7 @@ def test_ensure_agent_imports_purges_stale_tools_module(monkeypatch, tmp_path):
     import types
 
     repo_root = Path(_REDACTION_REPO_ROOT).resolve()
-    eval_dir = repo_root / "agent-redact" / "eval"
+    eval_dir = repo_root / "app_evals"
     for p in (
         str(eval_dir),
         str(repo_root / "agent-redact"),
@@ -73,6 +73,13 @@ def test_ensure_agent_imports_purges_stale_tools_module(monkeypatch, tmp_path):
 
     import run_agent_regression as rar
 
+    # Snapshot the real tools modules so they can be restored afterwards: purging
+    # them from sys.modules and re-importing would otherwise create a second
+    # module object and break patch("tools....") in later tests of this worker.
+    original_tools_modules = {
+        k: v for k, v in sys.modules.items() if k == "tools" or k.startswith("tools.")
+    }
+
     stale = types.ModuleType("tools")
     stale.__file__ = str(tmp_path / "build" / "lib" / "tools" / "__init__.py")
     monkeypatch.setitem(sys.modules, "tools", stale)
@@ -82,15 +89,25 @@ def test_ensure_agent_imports_purges_stale_tools_module(monkeypatch, tmp_path):
         types.ModuleType("tools.secure_path_utils"),
     )
 
-    rar._ensure_agent_imports()
+    try:
+        rar._ensure_agent_imports()
 
-    assert "tools" not in sys.modules or "tools.secure_path_utils" not in sys.modules
-    import tools  # noqa: E402  -- re-import must resolve to the repo copy
-    import tools.secure_path_utils  # noqa: E402,F401
+        assert (
+            "tools" not in sys.modules or "tools.secure_path_utils" not in sys.modules
+        )
+        import tools  # noqa: E402  -- re-import must resolve to the repo copy
+        import tools.secure_path_utils  # noqa: E402,F401
 
-    assert Path(tools.__file__).resolve().is_relative_to(repo_root)
-    assert (
-        Path(sys.modules["tools.secure_path_utils"].__file__)
-        .resolve()
-        .is_relative_to(repo_root)
-    )
+        assert Path(tools.__file__).resolve().is_relative_to(repo_root)
+        assert (
+            Path(sys.modules["tools.secure_path_utils"].__file__)
+            .resolve()
+            .is_relative_to(repo_root)
+        )
+    finally:
+        # Restore the original module objects so later tests in this worker that
+        # patch "tools.*" attributes keep working.
+        for name in [m for m in sys.modules if m == "tools" or m.startswith("tools.")]:
+            if name not in original_tools_modules:
+                del sys.modules[name]
+        sys.modules.update(original_tools_modules)

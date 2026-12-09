@@ -1,6 +1,6 @@
 # Local agent regression (Windows). Requires Docker compose stack + config/agent.env.
 param(
-    [string]$Gold = "agent-redact/eval/gold/example_live",
+    [string]$Gold = "app_evals/gold/example_live",
     [Alias("Fixture")]
     [string]$Fixture = "",
     [ValidateSet("langgraph", "pi", "both")]
@@ -20,7 +20,7 @@ if (-not (Test-Path "config/agent.env")) {
 
 if ($Fixture) { $Gold = $Fixture }
 $args = @(
-    "agent-redact/eval/run_agent_regression.py",
+    "app_evals/run_agent_regression.py",
     "--gold", $Gold,
     "--orchestrator", $Orchestrator
 )

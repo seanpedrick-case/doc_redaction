@@ -1,4 +1,4 @@
-"""Hook main-app redaction runs into agent-redact/eval (APP_EVAL_ENABLED)."""
+"""Hook main-app redaction runs into app_evals (APP_EVAL_ENABLED)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from tools.file_redaction import choose_and_run_redactor
 
 logger = logging.getLogger(__name__)
 
-_EVAL_DIR = Path(__file__).resolve().parents[1] / "agent-redact" / "eval"
+_EVAL_DIR = Path(__file__).resolve().parents[1] / "app_evals"
 
 
 def _report_app_eval_to_console(message: str, *, failed: bool = False) -> None:

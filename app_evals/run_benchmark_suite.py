@@ -74,7 +74,7 @@ def _repo_root() -> Path:
 
 def _app_config_env_file() -> Path:
     raw = (_PRISTINE_ENV.get("APP_CONFIG_PATH") or "").strip()
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[1]
     if raw:
         candidate = Path(raw).expanduser()
         return candidate if candidate.is_absolute() else (repo / candidate)
@@ -83,7 +83,7 @@ def _app_config_env_file() -> Path:
 
 def _agent_config_env_file() -> Path:
     """Agent config file (config/agent.env, legacy pi_agent.env)."""
-    config_dir = Path(__file__).resolve().parents[2] / "config"
+    config_dir = Path(__file__).resolve().parents[1] / "config"
     for name in ("agent.env", "pi_agent.env"):
         candidate = config_dir / name
         if candidate.is_file():
@@ -1072,7 +1072,7 @@ def _score_agent_deepeval_metrics(
         from arize_monitoring import agent_eval_deepeval_tracing_enabled
     except ImportError:
         try:
-            from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+            from app_evals.arize_monitoring import agent_eval_deepeval_tracing_enabled
         except ImportError:
             print(
                 "[benchmark] deepeval scoring skipped: arize_monitoring not importable",
@@ -2025,7 +2025,7 @@ def _write_gold_audit(gold_root: Path, dest: Path) -> int:
     lines.extend(
         [
             "",
-            "Regenerate: `python agent-redact/eval/run_benchmark_suite.py --audit-only`",
+            "Regenerate: `python app_evals/run_benchmark_suite.py --audit-only`",
             "",
         ]
     )

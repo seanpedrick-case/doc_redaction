@@ -2594,7 +2594,7 @@ AGENT_REDACTION_ACCORDION_OPEN = convert_string_to_boolean(
     get_or_create_env_var("AGENT_REDACTION_ACCORDION_OPEN", "True")
 )  # Agentcore instructions accordion open by default
 
-# Main Gradio app gold eval (reuse agent-redact/eval gold cases + CSV).
+# Main Gradio app gold eval (reuse app_evals gold cases + CSV).
 APP_EVAL_ENABLED = convert_string_to_boolean(
     get_or_create_env_var("APP_EVAL_ENABLED", "False")
 )

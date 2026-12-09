@@ -728,7 +728,7 @@ python cli_redact.py --task combine_review_pdfs --input_file path/to/review1.pdf
         "--app-eval",
         dest="app_eval",
         action="store_true",
-        help="After redaction, score outputs against agent-redact/eval gold (see APP_EVAL_* env).",
+        help="After redaction, score outputs against app_evals gold (see APP_EVAL_* env).",
     )
     pdf_group.add_argument(
         "--deny_list_file",

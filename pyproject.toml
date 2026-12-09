@@ -178,7 +178,7 @@ target-version = ['py310']
 [tool.pytest.ini_options]
 markers = [
     "integration: optional slow tests (CLI PDF smoke; set PYTEST_CLI_INTEGRATION=1 where needed)",
-    "live_agent: local compose + orchestrator LLM + redaction backend (see agent-redact/eval/README.md §5)",
+    "live_agent: local compose + orchestrator LLM + redaction backend (see app_evals/README.md §5)",
     "deepeval_judge: optional DeepEval LLM-as-judge metrics (cloud judge API)",
 ]
 filterwarnings = [

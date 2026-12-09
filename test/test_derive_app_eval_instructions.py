@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-_EVAL = Path(__file__).resolve().parents[1] / "agent-redact" / "eval"
+_EVAL = Path(__file__).resolve().parents[1] / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
@@ -170,7 +170,7 @@ def test_local_pii_ignores_llm_entity_checkboxes_for_gold_match():
 
 def test_show_ex_professor_example_matches_gold_instructions():
     repo = Path(__file__).resolve().parents[1]
-    gold = repo / "agent-redact/eval/gold/show_ex_professor_emails_selectable_text"
+    gold = repo / "app_evals/gold/show_ex_professor_emails_selectable_text"
     if not (gold / "instructions.txt").is_file():
         return
     import json

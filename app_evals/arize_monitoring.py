@@ -38,7 +38,7 @@ Smoke check
 6. With tracing disabled: confirm no errors and no collector traffic.
 
 Process KPIs and product-quality gates (gold review CSV F1, policy
-``verify_coverage``) are documented in ``agent-redact/eval/README.md``.
+``verify_coverage``) are documented in ``app_evals/README.md``.
 
 ``verify_coverage`` reports set first-class span attributes
 (``redaction.pass_strict``, ``redaction.final_pass_strict``, etc.) on TOOL

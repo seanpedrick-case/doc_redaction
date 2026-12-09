@@ -16,7 +16,7 @@
 # service environment: block overrides values from that file.
 # Host paths (x-redaction-app-volumes): workspace session data, ./output for
 # GRADIO_OUTPUT_FOLDER (incl. eval artifacts), gold cases for APP_EVAL_AUTO_GOLD,
-# ./agent-redact/eval/outputs for eval_run_summary.csv.
+# ./app_evals/outputs for eval_run_summary.csv.
 
 x-redaction-app-env: &redaction-app-env
   env_file:
@@ -26,9 +26,9 @@ x-redaction-app-env: &redaction-app-env
 x-redaction-app-volumes: &redaction-app-volumes
   - ./workspace:/home/user/app/workspace:rw
   - ./output:/home/user/app/output:rw
-  - ./agent-redact/eval/gold:/home/user/app/agent-redact/eval/gold:ro
-  - ./agent-redact/eval/outputs:/home/user/app/agent-redact/eval/outputs:rw
-  - ./agent-redact/eval/runs:/home/user/app/agent-redact/eval/runs:rw
+  - ./app_evals/gold:/home/user/app/app_evals/gold:ro
+  - ./app_evals/outputs:/home/user/app/app_evals/outputs:rw
+  - ./app_evals/runs:/home/user/app/app_evals/runs:rw
 
 services:
   vllm-server-qwen35-9b:

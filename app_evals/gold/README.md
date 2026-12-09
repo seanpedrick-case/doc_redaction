@@ -2,9 +2,9 @@
 
 Each **gold case** is a directory of reference artifacts (PDF, instructions, ideal review CSV, OCR gold, policy lists, etc.).
 
-**Benchmark audit:** run `python agent-redact/eval/run_benchmark_suite.py --audit-only` to refresh [`BENCHMARK_GOLD_AUDIT.md`](BENCHMARK_GOLD_AUDIT.md) (which cases have `ideal_review_file.csv`, `app_eval_settings.json`, etc.).
+**Benchmark audit:** run `python app_evals/run_benchmark_suite.py --audit-only` to refresh [`BENCHMARK_GOLD_AUDIT.md`](BENCHMARK_GOLD_AUDIT.md) (which cases have `ideal_review_file.csv`, `app_eval_settings.json`, etc.).
 
-**Git:** only `example_smoke/` and `example_live/` (plus this README) are tracked for CI. Add a new `!agent-redact/eval/gold/<case_id>/` pair in the repo `.gitignore` if you intentionally want another case in GitHub. All other directories under `gold/` stay local (including PDFs).
+**Git:** only `example_smoke/` and `example_live/` (plus this README) are tracked for CI. Add a new `!app_evals/gold/<case_id>/` pair in the repo `.gitignore` if you intentionally want another case in GitHub. All other directories under `gold/` stay local (including PDFs).
 
 ```text
 gold/<case_id>/
@@ -29,7 +29,7 @@ gold/<case_id>/
 - `<case_id>_agentic` → runs on the **agent** and **harness** surfaces only (needs `instructions.txt` + input PDF + `ideal_review_file.csv`); the **main** surface skips it.
 - any other name → runs on the **main** surface only (needs input PDF + `ideal_review_file.csv` + `app_eval_settings.json`); agent/harness skip it.
 
-So rename a folder to end in `_agentic` to move it to the agentic legs. Verify with `python agent-redact/eval/run_benchmark_suite.py --list-cases` (prints `agentic=` and per-surface readiness) or `--audit-only` for [`BENCHMARK_GOLD_AUDIT.md`](BENCHMARK_GOLD_AUDIT.md). Which surfaces actually execute is then chosen with `--surfaces agent,main,harness` (default `agent,main`). Details: [../README.md](../README.md) §"Standardized benchmark suite".
+So rename a folder to end in `_agentic` to move it to the agentic legs. Verify with `python app_evals/run_benchmark_suite.py --list-cases` (prints `agentic=` and per-surface readiness) or `--audit-only` for [`BENCHMARK_GOLD_AUDIT.md`](BENCHMARK_GOLD_AUDIT.md). Which surfaces actually execute is then chosen with `--surfaces agent,main,harness` (default `agent,main`). Details: [../README.md](../README.md) §"Standardized benchmark suite".
 
 **Gold phrase lists** (`must_redact.txt`, etc.) serve two roles:
 
@@ -45,9 +45,9 @@ When `APP_EVAL_ENABLED=1` on the **main** redaction app ([`app.py`](../../../app
 Authoring workflow:
 
 1. Configure the main app (entities, deny list, OCR/PII).
-2. `python agent-redact/eval/print_derived_app_instructions.py --entities PERSON,ADDRESS --deny "Mr Smith"` → paste into `instructions.txt`.
+2. `python app_evals/print_derived_app_instructions.py --entities PERSON,ADDRESS --deny "Mr Smith"` → paste into `instructions.txt`.
 3. Bless `ideal_review_file.csv`, `ocr_results_with_words.csv`, `must_redact.txt` (include deny phrases and document-specific terms), optional `expected_deny_list.txt`.
-4. `python agent-redact/eval/update_gold_manifest_hashes.py --gold agent-redact/eval/gold/<case_id>`
+4. `python app_evals/update_gold_manifest_hashes.py --gold app_evals/gold/<case_id>`
 5. Re-run with the same UI settings; outputs score under `{output_dir}/eval/run_<ts>/` and optionally `eval/runs/app_*` when `APP_EVAL_MIRROR_RUNS=1`.
 
 Synthetic `tool_args.json` is generated from UI settings for **policy extraction** compare (no LLM).
@@ -57,24 +57,24 @@ Synthetic `tool_args.json` is generated from UI settings for **policy extraction
 Ten cases mirroring `SHOW_EXAMPLES` and `SHOW_DIFFICULT_OCR_EXAMPLES` in [`app.py`](../../../app.py) live under `gold/show_ex_*` and `gold/difficult_ocr_*`. Regenerate scaffolds with:
 
 ```bash
-python agent-redact/eval/scaffold_app_show_example_gold.py
+python app_evals/scaffold_app_show_example_gold.py
 ```
 
 See [`APP_SHOW_EXAMPLES_INDEX.md`](APP_SHOW_EXAMPLES_INDEX.md). Each folder includes `instructions.txt`, `manifest.json`, `app_eval_settings.json`, and **partial** `must_redact.txt` (deny terms, LLM literals, optional bootstrap from shipped `example_outputs/*review_file.csv`, entity heuristics). Deny-list cases also get `expected_deny_list.txt`. Add `ideal_review_file.csv` and `ocr_results_with_words.csv` locally, then:
 
 ```bash
-python agent-redact/eval/update_gold_manifest_hashes.py agent-redact/eval/gold/<case_id>
+python app_evals/update_gold_manifest_hashes.py app_evals/gold/<case_id>
 ```
 
 After editing a case PDF or `instructions.txt`, refresh manifest hashes:
 
 ```bash
-python agent-redact/eval/update_gold_manifest_hashes.py agent-redact/eval/gold/<case_id>
+python app_evals/update_gold_manifest_hashes.py app_evals/gold/<case_id>
 ```
 
 ## Auto-match (Gradio)
 
-When `AGENT_EVAL_AUTO_GOLD=1`, **Start redaction task** matches the session PDF and redaction requirements to **exactly one** case under `AGENT_EVAL_GOLD_ROOT` (default `agent-redact/eval/gold`):
+When `AGENT_EVAL_AUTO_GOLD=1`, **Start redaction task** matches the session PDF and redaction requirements to **exactly one** case under `AGENT_EVAL_GOLD_ROOT` (default `app_evals/gold`):
 
 | Tier | PDF | Instructions |
 |------|-----|----------------|
@@ -107,9 +107,9 @@ See parent [README.md](../README.md) (§2 policy gate, §2b policy extraction).
 To re-evaluate **existing** run outputs (no agent or redaction) against a gold case, use [`rescore_run.py`](../rescore_run.py):
 
 ```bash
-python agent-redact/eval/rescore_run.py \
-  --run-dir agent-redact/eval/runs/bench_<suite>/agent/<case_id> \
-  --gold agent-redact/eval/gold/<case_id>
+python app_evals/rescore_run.py \
+  --run-dir app_evals/runs/bench_<suite>/agent/<case_id> \
+  --gold app_evals/gold/<case_id>
 ```
 
 **Required in `--run-dir`:** a `*_review_file.csv` (prefer `agent_review_file.csv`) and an `*ocr_results_with_words*.csv`. Optional: `tool_args.json`, `redacted.pdf`, prior meta / `eval_summary.json`.

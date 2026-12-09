@@ -483,7 +483,7 @@ def validate_folder_within_allowed_roots(
     the system temp directory.
 
     Output folders for CLI / agent / eval runs may live anywhere under the app repo
-    (e.g. ``agent-redact/eval/runs/...``), not only under OUTPUT_FOLDER — this matches
+    (e.g. ``app_evals/runs/...``), not only under OUTPUT_FOLDER — this matches
     the writable-path rules of :func:`resolve_writable_io_path`.
 
     Args:

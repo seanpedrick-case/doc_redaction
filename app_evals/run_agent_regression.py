@@ -3,11 +3,11 @@
 
 Example::
 
-    python agent-redact/eval/run_agent_regression.py \\
-        --gold agent-redact/eval/gold/example_smoke --gates-only
+    python app_evals/run_agent_regression.py \\
+        --gold app_evals/gold/example_smoke --gates-only
 
-    python agent-redact/eval/run_agent_regression.py \\
-        --gold agent-redact/eval/gold/example_live \\
+    python app_evals/run_agent_regression.py \\
+        --gold app_evals/gold/example_live \\
         --orchestrator langgraph
 """
 
@@ -29,8 +29,8 @@ OrchestratorChoice = Literal["langgraph", "pi", "both"]
 
 def _repo_paths() -> tuple[Path, Path, Path]:
     eval_dir = Path(__file__).resolve().parent
-    agent_redact = eval_dir.parent
-    repo_root = agent_redact.parent
+    repo_root = eval_dir.parent
+    agent_redact = repo_root / "agent-redact"
     return repo_root, agent_redact, eval_dir
 
 

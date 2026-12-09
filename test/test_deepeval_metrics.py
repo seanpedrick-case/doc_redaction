@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-_AGENT_REDACT = Path(__file__).resolve().parents[1] / "agent-redact"
-_EVAL = _AGENT_REDACT / "eval"
+_REPO = Path(__file__).resolve().parents[1]
+_EVAL = _REPO / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 

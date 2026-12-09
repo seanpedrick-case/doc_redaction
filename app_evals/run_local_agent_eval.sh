@@ -5,7 +5,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-GOLD="${GOLD:-${FIXTURE:-agent-redact/eval/gold/example_live}}"
+GOLD="${GOLD:-${FIXTURE:-app_evals/gold/example_live}}"
 ORCHESTRATOR="${ORCHESTRATOR:-langgraph}"
 GATES_ONLY="${GATES_ONLY:-0}"
 PROVIDER="${PROVIDER:-}"
@@ -16,7 +16,7 @@ if [[ ! -f config/agent.env ]]; then
 fi
 
 args=(
-  agent-redact/eval/run_agent_regression.py
+  app_evals/run_agent_regression.py
   --gold "$GOLD"
   --orchestrator "$ORCHESTRATOR"
 )

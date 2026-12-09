@@ -6,7 +6,7 @@ folder for the gold fixture protocol and recommended thresholds.
 
 Example::
 
-    python agent-redact/eval/compare_review_csvs.py \\
+    python app_evals/compare_review_csvs.py \\
         gold.csv agent.csv --iou-threshold 0.5 --min-f1 0.9
 """
 

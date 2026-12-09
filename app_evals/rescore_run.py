@@ -3,9 +3,9 @@
 
 Example::
 
-    python agent-redact/eval/rescore_run.py \\
-      --run-dir agent-redact/eval/runs/bench_.../agent/example_emails_to_professor_agentic \\
-      --gold agent-redact/eval/gold/example_emails_to_professor_agentic
+    python app_evals/rescore_run.py \\
+      --run-dir app_evals/runs/bench_.../agent/example_emails_to_professor_agentic \\
+      --gold app_evals/gold/example_emails_to_professor_agentic
 
 Writes ``eval_summary.json`` (+ gate JSON), appends ``eval_run_summary.csv``
 (``run_source=rescore``), and optionally runs DeepEval metrics.

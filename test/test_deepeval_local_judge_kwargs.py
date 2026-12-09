@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-_EVAL = Path(__file__).resolve().parents[1] / "agent-redact" / "eval"
+_EVAL = Path(__file__).resolve().parents[1] / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
@@ -214,13 +214,7 @@ def test_tool_correctness_no_tool_calls_scores_zero_not_error(tmp_path):
     pytest.importorskip("deepeval")
     from post_run_eval import _score_deepeval_metric
 
-    gold = (
-        Path(__file__).resolve().parents[1]
-        / "agent-redact"
-        / "eval"
-        / "gold"
-        / "example_smoke"
-    )
+    gold = Path(__file__).resolve().parents[1] / "app_evals" / "gold" / "example_smoke"
     row = _score_deepeval_metric(
         name="tool_correctness",
         gold_case_dir=gold,

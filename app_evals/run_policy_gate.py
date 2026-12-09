@@ -7,11 +7,11 @@ optional post-apply text-layer checks on ``*_redacted.pdf``.
 
 Fixture mode (recommended)::
 
-    python agent-redact/eval/run_policy_gate.py --gold agent-redact/eval/gold/example_smoke
+    python app_evals/run_policy_gate.py --gold app_evals/gold/example_smoke
 
 Direct mode::
 
-    python agent-redact/eval/run_policy_gate.py \\
+    python app_evals/run_policy_gate.py \\
         --review-csv path/review_file.csv \\
         --ocr-words-csv path/ocr_results_with_words.csv \\
         --must-redact-file must_redact.txt \\
@@ -29,8 +29,7 @@ from typing import Any
 
 def _repo_paths() -> tuple[Path, Path]:
     eval_dir = Path(__file__).resolve().parent
-    agent_redact = eval_dir.parent
-    repo_root = agent_redact.parent
+    repo_root = eval_dir.parent
     return repo_root, eval_dir
 
 
@@ -148,7 +147,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fixture",
         type=Path,
         dest="gold_case_dir",
-        help="Gold case directory (see agent-redact/eval/gold/README.md).",
+        help="Gold case directory (see app_evals/gold/README.md).",
     )
     parser.add_argument(
         "--review-csv", type=Path, help="Agent or candidate review CSV."

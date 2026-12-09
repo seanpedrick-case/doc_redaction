@@ -6,9 +6,9 @@ re-running the agent.
 
 Example::
 
-    python agent-redact/eval/refresh_eval_geometry.py
-    python agent-redact/eval/refresh_eval_geometry.py --run-id gradio_8s2ysucu_20261104_160453
-    python agent-redact/eval/refresh_eval_geometry.py --no-rebuild-csv
+    python app_evals/refresh_eval_geometry.py
+    python app_evals/refresh_eval_geometry.py --run-id gradio_8s2ysucu_20261104_160453
+    python app_evals/refresh_eval_geometry.py --no-rebuild-csv
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    return Path(__file__).resolve().parents[1]
 
 
 def _resolve_gold_case_dir(repo_root: Path, gold_case: str) -> Path | None:
@@ -177,7 +177,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--runs-root",
         type=Path,
-        default=repo / "agent-redact" / "eval" / "runs",
+        default=repo / "app_evals" / "runs",
         help="Directory containing mirrored gradio_* run folders.",
     )
     p.add_argument(
@@ -189,7 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--csv-out",
         type=Path,
-        default=repo / "agent-redact" / "eval" / "outputs" / "eval_run_summary.csv",
+        default=repo / "app_evals" / "outputs" / "eval_run_summary.csv",
         help="Rebuild eval_run_summary.csv to this path.",
     )
     p.add_argument(
@@ -203,7 +203,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     repo_root = _repo_root()
-    eval_dir = repo_root / "agent-redact" / "eval"
+    eval_dir = repo_root / "app_evals"
     if str(eval_dir) not in sys.path:
         sys.path.insert(0, str(eval_dir))
 

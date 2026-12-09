@@ -46,10 +46,10 @@ Design notes:
 
 Example::
 
-    python agent-redact/eval/compare_run_stats.py \\
-      --csv agent-redact/eval/outputs/eval_run_summary.csv \\
+    python app_evals/compare_run_stats.py \\
+      --csv app_evals/outputs/eval_run_summary.csv \\
       --config-cols model_name,agent_orchestrator,ocr_method,chosen_local_ocr_model,chosen_ocr_model,pii_method,pii_llm_model \\
-      --out agent-redact/eval/outputs/run_stats_comparison
+      --out app_evals/outputs/run_stats_comparison
 
 Writes ``<out>.csv`` and ``<out>.json`` and prints a console table.
 """
@@ -880,7 +880,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Path to eval_run_summary.csv (default: $AGENT_EVAL_RUN_SUMMARY_CSV_PATH or "
-        "agent-redact/eval/outputs/eval_run_summary.csv).",
+        "app_evals/outputs/eval_run_summary.csv).",
     )
     p.add_argument(
         "--task-col",
@@ -949,7 +949,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Output prefix; writes <out>.csv and <out>.json "
-        "(default: agent-redact/eval/outputs/run_stats_comparison).",
+        "(default: app_evals/outputs/run_stats_comparison).",
     )
     p.add_argument(
         "--no-write",
