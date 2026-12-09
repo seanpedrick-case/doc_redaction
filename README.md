@@ -395,7 +395,7 @@ If you want external agents to call this app reliably without re-implementing Gr
     
 To extract text from documents, the 'Local' options are PikePDF for PDFs with selectable text, and OCR with Tesseract. Use AWS Textract to extract more complex elements e.g. handwriting, signatures, or unclear text. PaddleOCR and VLM support is also provided (see the installation instructions below). 
 
-For PII identification, 'Local' (based on spaCy) gives good results if you are looking for common names or terms, or a custom list of terms to redact (see Redaction settings).  AWS Comprehend gives better results at a small cost.
+For PII identification, 'Local' (based on spaCy) gives good results if you are looking for common names or terms, or a custom list of terms to redact (see Redaction settings).  AWS Comprehend gives better results at a small cost. A 'GLiNER (local)' option (zero-shot NER, enabled via `SHOW_GLINER_PII_OPTIONS=True` and `pip install ".[gliner]"`) is also available: set `GLINER_MODEL_NAME` (e.g. `urchade/gliner_multi-v2.1` for multilingual, or `nvidia/gliner-PII` for English PII/PHI fine-tuned, NVIDIA Open Model License) and optionally `GLINER_DEVICE`, `GLINER_SCORE_THRESHOLD`, `GLINER_BATCH_SIZE`, `GLINER_MAX_WORDS_PER_CHUNK`, and `GLINER_LABEL_MAP` to customise entity labels. GLiNER runs fully locally and uses the same entity list as the 'Local' method.
 
 Additional options on the 'Redaction settings' include, the type of information to redact (e.g. people, places), custom terms to include/ exclude from redaction, fuzzy matching, language settings, and whole page redaction. After redaction is complete, you can view and modify suggested redactions on the 'Review redactions' tab to quickly create a final redacted document.
 

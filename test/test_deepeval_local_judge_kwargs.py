@@ -31,16 +31,21 @@ def _skip_without_deepeval_models():
 _ENV_KEYS = (
     "USE_BEDROCK_JUDGE",
     "DEEPEVAL_USE_BEDROCK",
-    "USE_OPENAI_MODEL",
+    "USE_DEEPEVAL_OPENAI_MODEL",
     "USE_LOCAL_MODEL",
     "AGENT_DEFAULT_PROVIDER",
-    "OPENAI_BASE_URL",
-    "OPENAI_API_KEY",
-    "OPENAI_MODEL_NAME",
+    "DEEPEVAL_OPENAI_BASE_URL",
+    "DEEPEVAL_OPENAI_API_KEY",
+    "DEEPEVAL_OPENAI_MODEL_NAME",
     "LOCAL_MODEL_BASE_URL",
     "LOCAL_MODEL_NAME",
     "DEEPEVAL_LOCAL_GENERATION_KWARGS",
     "DEEPEVAL_LOCAL_DISABLE_THINKING",
+    # Legacy pre-rename names must also be cleared so tests are hermetic.
+    "USE_OPENAI_MODEL",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_MODEL_NAME",
 )
 
 
@@ -100,10 +105,10 @@ def test_kwargs_are_accepted_by_openai_sdk_create(monkeypatch):
 def test_openai_compatible_judge_carries_kwargs(monkeypatch):
     _skip_without_deepeval_models()
     _clear_env(monkeypatch)
-    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8006/v1")
-    monkeypatch.setenv("OPENAI_API_KEY", "local")
-    monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
+    monkeypatch.setenv("USE_DEEPEVAL_OPENAI_MODEL", "1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://localhost:8006/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_API_KEY", "local")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "some-local-model")
     judge = _deepeval_judge_model()
     assert judge is not None
     assert judge.generation_kwargs.get("extra_body") == {
@@ -128,10 +133,10 @@ def test_local_judge_ignores_proxy_env_by_default(monkeypatch):
     _skip_without_deepeval_models()
     _clear_env(monkeypatch)
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # dead proxy
-    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
-    monkeypatch.setenv("OPENAI_API_KEY", "local")
-    monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
+    monkeypatch.setenv("USE_DEEPEVAL_OPENAI_MODEL", "1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_API_KEY", "local")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "some-local-model")
     judge = _deepeval_judge_model()
     assert judge is not None
     assert judge.load_model(async_mode=False)._client.trust_env is False
@@ -142,10 +147,10 @@ def test_local_judge_trust_env_opt_in(monkeypatch):
     _skip_without_deepeval_models()
     _clear_env(monkeypatch)
     monkeypatch.setenv("DEEPEVAL_LOCAL_TRUST_ENV", "1")
-    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
-    monkeypatch.setenv("OPENAI_API_KEY", "local")
-    monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
+    monkeypatch.setenv("USE_DEEPEVAL_OPENAI_MODEL", "1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_API_KEY", "local")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "some-local-model")
     judge = _deepeval_judge_model()
     assert judge.load_model(async_mode=False)._client.trust_env is True
     assert judge.load_model(async_mode=True)._client.trust_env is True
@@ -156,10 +161,10 @@ def test_judge_none_gracefully_when_deepeval_models_missing(monkeypatch):
     import sys
 
     _clear_env(monkeypatch)
-    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
-    monkeypatch.setenv("OPENAI_API_KEY", "local")
-    monkeypatch.setenv("OPENAI_MODEL_NAME", "some-local-model")
+    monkeypatch.setenv("USE_DEEPEVAL_OPENAI_MODEL", "1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_API_KEY", "local")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "some-local-model")
     monkeypatch.setitem(sys.modules, "deepeval.models", None)
     assert _deepeval_judge_model() is None
 
@@ -172,3 +177,32 @@ def test_task_completion_actual_output_placeholder_when_empty():
     assert _task_completion_actual_output("   ") == out
     assert _task_completion_actual_output("real output") == "real output"
     assert len(_task_completion_actual_output("x" * 20000)) == 12000
+
+
+def test_legacy_openai_env_names_still_work(monkeypatch):
+    """Pre-rename env names are honored as fallbacks by the judge resolver."""
+    _skip_without_deepeval_models()
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("USE_OPENAI_MODEL", "1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "local")
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "legacy-model")
+    judge = _deepeval_judge_model()
+    assert judge is not None
+    assert judge.base_url == "http://localhost:8001/v1"
+    assert judge.name == "legacy-model"
+
+
+def test_new_env_names_win_over_legacy(monkeypatch):
+    _skip_without_deepeval_models()
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("USE_DEEPEVAL_OPENAI_MODEL", "1")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://legacy:1/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("OPENAI_MODEL_NAME", "legacy-model")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "new-model")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_API_KEY", "local")
+    judge = _deepeval_judge_model()
+    assert judge is not None
+    assert judge.base_url == "http://localhost:8001/v1"
+    assert judge.name == "new-model"

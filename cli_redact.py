@@ -54,6 +54,7 @@ from tools.config import (
     FULL_ENTITY_LIST,
     FULL_LLM_ENTITY_LIST,
     GEMINI_API_KEY,
+    GLINER_PII_OPTION,
     GRADIO_TEMP_DIR,
     HYBRID_TEXTRACT_BEDROCK_VLM,
     IMAGES_DPI,
@@ -533,9 +534,9 @@ python cli_redact.py --task combine_review_pdfs --input_file path/to/review1.pdf
     )
     general_group.add_argument(
         "--pii_detector",
-        choices=[LOCAL_PII_OPTION, AWS_PII_OPTION, "None"],
+        choices=[LOCAL_PII_OPTION, AWS_PII_OPTION, GLINER_PII_OPTION, "None"],
         default=LOCAL_PII_OPTION,
-        help="Core PII detection method (Local or AWS Comprehend, or None).",
+        help="Core PII detection method (Local, AWS Comprehend, GLiNER, or None).",
     )
     general_group.add_argument(
         "--username", default=DIRECT_MODE_DEFAULT_USER, help="Username for the session."

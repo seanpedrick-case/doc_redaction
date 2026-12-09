@@ -115,7 +115,11 @@ def _build_llm():
 
     return ChatOpenAI(
         base_url=base_url,
-        api_key=os.environ.get("OPENAI_API_KEY") or "not-needed",
+        api_key=(
+            os.environ.get("DEEPEVAL_OPENAI_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or "not-needed"
+        ),
         model=model_id,
         temperature=0.2,
         max_tokens=langgraph_max_output_tokens(),

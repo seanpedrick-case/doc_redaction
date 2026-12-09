@@ -103,6 +103,25 @@ def _env_truthy(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _env_first(*names: str) -> str:
+    """First non-empty env value among ``names`` (new names before legacy)."""
+    for name in names:
+        raw = (os.environ.get(name) or "").strip()
+        if raw:
+            return raw
+    return ""
+
+
+# Legacy pre-rename names, still honored as fallbacks so existing shells and
+# env files keep working.
+LEGACY_OPENAI_ENV = {
+    "USE_DEEPEVAL_OPENAI_MODEL": "USE_OPENAI_MODEL",
+    "DEEPEVAL_OPENAI_API_KEY": "OPENAI_API_KEY",
+    "DEEPEVAL_OPENAI_BASE_URL": "OPENAI_BASE_URL",
+    "DEEPEVAL_OPENAI_MODEL_NAME": "OPENAI_MODEL_NAME",
+}
+
+
 def _agent_llama_base_url() -> str:
     """Same OpenAI-compatible URL as Pi ``llama-cpp`` (``AGENT_LLAMA_BASE_URL``)."""
     for key in ("AGENT_LLAMA_BASE_URL", "AGENT_LLAMA_MODE_BASE_URL"):
@@ -114,19 +133,22 @@ def _agent_llama_base_url() -> str:
 
 def _agent_llama_model_id() -> str:
     return (
-        os.environ.get("AGENT_DEFAULT_MODEL")
-        or os.environ.get("AGENT_LLAMA_MODEL_ID")
-        or os.environ.get("OPENAI_MODEL_NAME")
+        _env_first("AGENT_DEFAULT_MODEL")
+        or _env_first("AGENT_LLAMA_MODEL_ID")
+        or _env_first(
+            "DEEPEVAL_OPENAI_MODEL_NAME",
+            LEGACY_OPENAI_ENV["DEEPEVAL_OPENAI_MODEL_NAME"],
+        )
         or "gpt-4"
-    ).strip()
+    )
 
 
 def deepeval_judge_setup_hint() -> str:
     """Human-readable hint when no TaskCompletion judge is configured."""
     return (
         "Configure a DeepEval judge: USE_BEDROCK_JUDGE=1 with AWS_REGION and "
-        "AGENT_DEFAULT_MODEL (or DEEPEVAL_BEDROCK_MODEL); or USE_OPENAI_MODEL=1 "
-        "with OPENAI_BASE_URL or AGENT_LLAMA_BASE_URL; or USE_LOCAL_MODEL=1."
+        "AGENT_DEFAULT_MODEL (or DEEPEVAL_BEDROCK_MODEL); or USE_DEEPEVAL_OPENAI_MODEL=1 "
+        "with DEEPEVAL_OPENAI_BASE_URL or AGENT_LLAMA_BASE_URL; or USE_LOCAL_MODEL=1."
     )
 
 
@@ -137,7 +159,11 @@ def _agent_default_provider() -> str:
 def _should_try_bedrock_judge() -> bool:
     if _env_truthy("USE_BEDROCK_JUDGE") or _env_truthy("DEEPEVAL_USE_BEDROCK"):
         return True
-    if _env_truthy("USE_OPENAI_MODEL") or _env_truthy("USE_LOCAL_MODEL"):
+    if (
+        _env_truthy("USE_DEEPEVAL_OPENAI_MODEL")
+        or _env_truthy(LEGACY_OPENAI_ENV["USE_DEEPEVAL_OPENAI_MODEL"])
+        or _env_truthy("USE_LOCAL_MODEL")
+    ):
         return False
     return _agent_default_provider() in {"amazon-bedrock", "bedrock"}
 
@@ -317,11 +343,14 @@ def _deepeval_judge_model() -> Any | None:
         return None
 
     model_name = (
-        os.environ.get("LOCAL_MODEL_NAME")
-        or os.environ.get("OPENAI_MODEL_NAME")
+        _env_first("LOCAL_MODEL_NAME")
+        or _env_first(
+            "DEEPEVAL_OPENAI_MODEL_NAME",
+            LEGACY_OPENAI_ENV["DEEPEVAL_OPENAI_MODEL_NAME"],
+        )
         or _agent_llama_model_id()
         or "gpt-4"
-    ).strip()
+    )
 
     if _env_truthy("USE_LOCAL_MODEL"):
         base_url = (os.environ.get("LOCAL_MODEL_BASE_URL") or "").strip()
@@ -337,11 +366,19 @@ def _deepeval_judge_model() -> Any | None:
             generation_kwargs=_local_judge_generation_kwargs(),
         )
 
-    if _env_truthy("USE_OPENAI_MODEL"):
-        base_url = (os.environ.get("OPENAI_BASE_URL") or "").strip()
+    if _env_truthy("USE_DEEPEVAL_OPENAI_MODEL") or _env_truthy(
+        LEGACY_OPENAI_ENV["USE_DEEPEVAL_OPENAI_MODEL"]
+    ):
+        base_url = _env_first(
+            "DEEPEVAL_OPENAI_BASE_URL", LEGACY_OPENAI_ENV["DEEPEVAL_OPENAI_BASE_URL"]
+        )
         if not base_url:
             base_url = _agent_llama_base_url()
-        api_key = (os.environ.get("OPENAI_API_KEY") or "local").strip()
+        api_key = _env_first(
+            "DEEPEVAL_OPENAI_API_KEY",
+            LEGACY_OPENAI_ENV["DEEPEVAL_OPENAI_API_KEY"],
+            "local",
+        )
         if base_url:
             return _no_proxy_local_model_cls()(
                 model=model_name,

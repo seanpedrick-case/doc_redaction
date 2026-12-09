@@ -274,6 +274,7 @@ def _model_label() -> str:
     model = (
         (os.environ.get("AGENT_DEFAULT_MODEL") or "").strip()
         or (os.environ.get("AGENT_LLAMA_MODEL_ID") or "").strip()
+        or (os.environ.get("DEEPEVAL_OPENAI_MODEL_NAME") or "").strip()
         or (os.environ.get("OPENAI_MODEL_NAME") or "").strip()
     )
     if provider and model:

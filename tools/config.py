@@ -912,9 +912,13 @@ INFERENCE_SERVER_PII_OPTION = get_or_create_env_var(
 LOCAL_TRANSFORMERS_LLM_PII_OPTION = get_or_create_env_var(
     "LOCAL_TRANSFORMERS_LLM_PII_OPTION", "Local transformers LLM"
 )
+GLINER_PII_OPTION = get_or_create_env_var("GLINER_PII_OPTION", "GLiNER (local)")
 
 SHOW_LOCAL_PII_DETECTION_OPTIONS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_LOCAL_PII_DETECTION_OPTIONS", "True")
+)
+SHOW_GLINER_PII_OPTIONS = convert_string_to_boolean(
+    get_or_create_env_var("SHOW_GLINER_PII_OPTIONS", "False")
 )
 SHOW_AWS_PII_DETECTION_OPTIONS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_AWS_PII_DETECTION_OPTIONS", "True")
@@ -929,6 +933,18 @@ SHOW_AWS_BEDROCK_LLM_MODELS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_AWS_BEDROCK_LLM_MODELS", "False")
 )
 
+# GLiNER zero-shot NER engine (requires the optional "gliner" package extra)
+GLINER_MODEL_NAME = get_or_create_env_var(
+    "GLINER_MODEL_NAME", "urchade/gliner_multi-v2.1"
+)
+GLINER_DEVICE = get_or_create_env_var("GLINER_DEVICE", "cpu")
+GLINER_SCORE_THRESHOLD = float(get_or_create_env_var("GLINER_SCORE_THRESHOLD", "0.5"))
+GLINER_BATCH_SIZE = int(get_or_create_env_var("GLINER_BATCH_SIZE", "8"))
+# Page text is chunked before inference; GLiNER v2 models cap around 384 tokens per call
+GLINER_MAX_WORDS_PER_CHUNK = int(
+    get_or_create_env_var("GLINER_MAX_WORDS_PER_CHUNK", "250")
+)
+
 
 if (
     not SHOW_LOCAL_PII_DETECTION_OPTIONS
@@ -937,6 +953,7 @@ if (
     and not SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS
     and not SHOW_INFERENCE_SERVER_PII_OPTIONS
     and not SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS
+    and not SHOW_GLINER_PII_OPTIONS
 ):
     SHOW_LOCAL_PII_DETECTION_OPTIONS = True
 
@@ -945,6 +962,9 @@ aws_pii_model_options = list()
 
 if SHOW_LOCAL_PII_DETECTION_OPTIONS:
     local_pii_model_options.append(LOCAL_PII_OPTION)
+
+if SHOW_GLINER_PII_OPTIONS:
+    local_pii_model_options.append(GLINER_PII_OPTION)
 
 if SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS:
     local_pii_model_options.append(LOCAL_TRANSFORMERS_LLM_PII_OPTION)
@@ -2301,6 +2321,13 @@ CHOSEN_REDACT_ENTITIES = get_or_create_env_var(
 FULL_ENTITY_LIST = get_or_create_env_var(
     "FULL_ENTITY_LIST",
     "['TITLES', 'PERSON', 'PHONE_NUMBER', 'EMAIL_ADDRESS', 'STREETNAME', 'UKPOSTCODE', 'CREDIT_CARD', 'CRYPTO', 'DATE_TIME', 'IBAN_CODE', 'IP_ADDRESS', 'NRP', 'LOCATION', 'MEDICAL_LICENSE', 'URL', 'UK_NHS', 'CUSTOM', 'CUSTOM_FUZZY']",
+)
+
+# Mapping from FULL_ENTITY_LIST entity names to natural-language labels used by the
+# GLiNER zero-shot NER engine. JSON object of entity name -> list of labels.
+GLINER_LABEL_MAP = get_or_create_env_var(
+    "GLINER_LABEL_MAP",
+    '{"TITLES": ["title", "honorific"], "PERSON": ["person name"], "PHONE_NUMBER": ["phone number"], "EMAIL_ADDRESS": ["email address"], "STREETNAME": ["street address"], "UKPOSTCODE": ["UK postcode"], "CREDIT_CARD": ["credit card number"], "CRYPTO": ["cryptocurrency wallet address"], "DATE_TIME": ["date of birth", "date"], "IBAN_CODE": ["IBAN bank account number"], "IP_ADDRESS": ["IP address"], "NRP": ["National Insurance number"], "LOCATION": ["location", "city", "country"], "MEDICAL_LICENSE": ["medical license number"], "URL": ["URL", "website"], "UK_NHS": ["NHS number", "medical record number"], "CUSTOM": ["custom entity"], "CUSTOM_FUZZY": ["custom entity"]}',
 )
 
 

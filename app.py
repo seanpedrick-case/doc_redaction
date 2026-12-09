@@ -271,6 +271,7 @@ from tools.config import (
     GEMINI_API_KEY,
     GET_COST_CODES,
     GET_DEFAULT_ALLOW_LIST,
+    GLINER_PII_OPTION,
     GRADIO_SERVER_NAME,
     GRADIO_SERVER_PORT,
     GRADIO_TEMP_DIR,
@@ -658,7 +659,7 @@ ocr_example_files = [
 initial_show_pii_method = SHOW_PII_IDENTIFICATION_OPTIONS  # Default is "Redact all PII"
 default_pii_method = DEFAULT_PII_DETECTION_MODEL
 initial_show_local_entities = initial_show_pii_method and (
-    default_pii_method == LOCAL_PII_OPTION
+    default_pii_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
 )
 initial_show_comprehend_entities = initial_show_pii_method and (
     default_pii_method == AWS_PII_OPTION

@@ -88,8 +88,8 @@ pytest test/agent/test_agent_deepeval.py -k policy_strict
 # - TaskCompletion judge (pick one):
 #   Bedrock: USE_BEDROCK_JUDGE=1 + AWS_REGION + DEEPEVAL_BEDROCK_MODEL or AGENT_DEFAULT_MODEL
 #     (or AGENT_DEFAULT_PROVIDER=amazon-bedrock with no USE_OPENAI/USE_LOCAL)
-#   OpenAI-compatible: USE_OPENAI_MODEL=1; OPENAI_BASE_URL or AGENT_LLAMA_BASE_URL
-#     (when OPENAI_BASE_URL is unset, eval uses AGENT_LLAMA_BASE_URL for the judge)
+#   OpenAI-compatible: USE_DEEPEVAL_OPENAI_MODEL=1; DEEPEVAL_OPENAI_BASE_URL or AGENT_LLAMA_BASE_URL
+#     (when DEEPEVAL_OPENAI_BASE_URL is unset, eval uses AGENT_LLAMA_BASE_URL for the judge)
 # $env:AGENT_EVAL_DEEPEVAL_TRACING="1"
 # pytest test/agent/test_agent_deepeval.py -m "live_agent and deepeval_judge" --run-live-agent
 # Or: deepeval test run test/agent/test_agent_deepeval.py

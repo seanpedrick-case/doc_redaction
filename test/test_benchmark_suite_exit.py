@@ -119,18 +119,18 @@ def test_llm_base_url_flag_and_env_override(monkeypatch) -> None:
     args2 = rbs._build_parser().parse_args(["--llm-base-url", "http://flag:9999"])
     assert args2.llm_base_url == "http://flag:9999"
     monkeypatch.delenv("AGENT_LLAMA_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPEVAL_OPENAI_BASE_URL", raising=False)
     _apply_llm_base_url_env(args2.llm_base_url)
     assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://flag:9999"
-    assert os.environ["OPENAI_BASE_URL"] == "http://flag:9999"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://flag:9999"
     # None/empty is a no-op
     _apply_llm_base_url_env(None)
     assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://flag:9999"
-    # an existing OPENAI_BASE_URL is not clobbered
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://openai:4000/v1")
+    # an existing DEEPEVAL_OPENAI_BASE_URL is not clobbered
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://openai:4000/v1")
     _apply_llm_base_url_env("http://other:1")
     assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://other:1"
-    assert os.environ["OPENAI_BASE_URL"] == "http://openai:4000/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://openai:4000/v1"
 
 
 def test_parser_records_explicit_flags(monkeypatch) -> None:
@@ -347,7 +347,7 @@ def test_main_explicit_llm_base_url_forces_openai_base_url(monkeypatch) -> None:
     monkeypatch.setattr(rbs, "_env_file_values", lambda **_: {})
     monkeypatch.setattr(rbs, "_validate_llm_base_url", lambda url, **kw: None)
     # stale value from shell/config must be overridden by an explicit flag
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
 
     def fake_suite(**kwargs):
         raise FileNotFoundError("stop before any case runs")
@@ -356,7 +356,7 @@ def test_main_explicit_llm_base_url_forces_openai_base_url(monkeypatch) -> None:
     rc = rbs.main(["--llm-base-url", "http://localhost:8004/v1", "--model", "m"])
     assert rc == 2
     assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://localhost:8004/v1"
-    assert os.environ["OPENAI_BASE_URL"] == "http://localhost:8004/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://localhost:8004/v1"
 
 
 def test_run_agent_turn_pi_rewrites_runtime_config(monkeypatch, tmp_path) -> None:

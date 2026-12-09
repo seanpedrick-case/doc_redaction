@@ -39,6 +39,7 @@ from tools.config import (
     DEFAULT_LANGUAGE,
     DO_INITIAL_TABULAR_DATA_CLEAN,
     FULL_COMPREHEND_ENTITY_LIST,
+    GLINER_PII_OPTION,
     INFERENCE_SERVER_PII_OPTION,
     LLM_MAX_NEW_TOKENS,
     LLM_PII_LOCAL_MAX_CONCURRENT_REQUESTS,
@@ -1604,31 +1605,37 @@ def anonymise_script(
     else:
         in_allow_list_flat = list()
 
-    ### Language check - check if selected language packs exist
-    try:
-        if language != "en":
-            progress(0.1, desc=f"Loading spaCy model for {language}")
+    if pii_identification_method == GLINER_PII_OPTION:
+        # GLiNER is zero-shot: no spaCy model or Presidio analyser needed
+        nlp_analyser = None
+    else:
+        ### Language check - check if selected language packs exist
+        try:
+            if language != "en":
+                progress(0.1, desc=f"Loading spaCy model for {language}")
 
-        load_spacy_model(language)
+            load_spacy_model(language)
 
-    except Exception as e:
-        out_message = f"Error downloading language packs for {language}: {e}"
-        print(out_message)
-        raise Exception(out_message)
+        except Exception as e:
+            out_message = f"Error downloading language packs for {language}: {e}"
+            print(out_message)
+            raise Exception(out_message)
 
-    # Try updating the supported languages for the spacy analyser
-    try:
-        nlp_analyser = create_nlp_analyser(language, existing_nlp_analyser=nlp_analyser)
-        # Check list of nlp_analyser recognisers and languages
-        if language != "en":
-            gr.Info(
-                f"Language: {language} only supports the following entity detection: {str(nlp_analyser.registry.get_supported_entities(languages=[language]))}"
+        # Try updating the supported languages for the spacy analyser
+        try:
+            nlp_analyser = create_nlp_analyser(
+                language, existing_nlp_analyser=nlp_analyser
             )
+            # Check list of nlp_analyser recognisers and languages
+            if language != "en":
+                gr.Info(
+                    f"Language: {language} only supports the following entity detection: {str(nlp_analyser.registry.get_supported_entities(languages=[language]))}"
+                )
 
-    except Exception as e:
-        out_message = f"Error creating nlp_analyser for {language}: {e}"
-        print(out_message)
-        raise Exception(out_message)
+        except Exception as e:
+            out_message = f"Error creating nlp_analyser for {language}: {e}"
+            print(out_message)
+            raise Exception(out_message)
 
     # Handle both list (new Dropdown format) and DataFrame (legacy)
     if isinstance(in_deny_list, list):
@@ -1648,7 +1655,12 @@ def anonymise_script(
         # Sort the strings in order from the longest string to the shortest
         in_deny_list = sorted(in_deny_list, key=len, reverse=True)
 
-    if in_deny_list:
+    if in_deny_list and pii_identification_method == GLINER_PII_OPTION:
+        # Register deny-list terms as extra GLiNER labels
+        from tools.gliner_engine import set_gliner_custom_terms
+
+        set_gliner_custom_terms(in_deny_list)
+    elif in_deny_list:
         nlp_analyser.registry.remove_recognizer("CUSTOM")
         new_custom_recogniser = custom_word_list_recogniser(in_deny_list)
         nlp_analyser.registry.add_recognizer(new_custom_recogniser)
@@ -1663,7 +1675,11 @@ def anonymise_script(
         nlp_analyser.registry.add_recognizer(new_custom_fuzzy_recogniser)
 
     # analyzer = nlp_analyser #AnalyzerEngine()
-    batch_analyzer = BatchAnalyzerEngine(analyzer_engine=nlp_analyser)
+    batch_analyzer = (
+        BatchAnalyzerEngine(analyzer_engine=nlp_analyser)
+        if pii_identification_method != GLINER_PII_OPTION
+        else None
+    )
     anonymizer = (
         AnonymizerEngine()
     )  # conflict_resolution=ConflictResolutionStrategy.MERGE_SIMILAR_OR_CONTAINED)
@@ -1731,6 +1747,67 @@ def anonymise_script(
             )
 
         for result in local_results:
+            if isinstance(result, tuple) and len(result) == 3 and result[2] is not None:
+                _, _, err = result
+                raise err
+            results_by_column[result.key] = result
+
+        # Convert the dictionary of results back to a list
+        analyzer_results = list(results_by_column.values())
+
+    # GLiNER zero-shot NER calls
+    elif pii_identification_method == GLINER_PII_OPTION:
+        from tools.gliner_engine import analyze_text_gliner
+
+        allow_list_normalized = [
+            str(item).strip().lower() for item in (in_allow_list_flat or []) if item
+        ]
+
+        def _analyze_one_column_gliner(item):
+            column_name, texts = item
+            if not texts or (isinstance(texts, (list, tuple)) and len(texts) == 0):
+                return DictAnalyzerResult(
+                    key=column_name, value=texts, recognizer_results=[]
+                )
+            if not isinstance(texts, (list, tuple)):
+                texts = [texts]
+            try:
+                results = []
+                for text in texts:
+                    text_str = str(text) if text is not None else ""
+                    cell_results = analyze_text_gliner(
+                        text=text_str,
+                        entities=chosen_redact_entities,
+                        score_threshold=score_threshold or None,
+                        language=language,
+                    )
+                    # Enforce allow list (case-insensitive), same as map_back_entity_results
+                    cell_results = [
+                        r
+                        for r in cell_results
+                        if text_str[r.start : r.end].strip().lower()
+                        not in allow_list_normalized
+                    ]
+                    results.append(cell_results)
+                return DictAnalyzerResult(
+                    key=column_name, value=texts, recognizer_results=results
+                )
+            except Exception as e:
+                return (column_name, None, e)
+
+        gliner_tasks = list(df_dict.items())
+        max_workers = min(MAX_WORKERS, len(gliner_tasks)) if gliner_tasks else 1
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            gliner_results = list(
+                progress.tqdm(
+                    executor.map(_analyze_one_column_gliner, gliner_tasks),
+                    total=len(gliner_tasks),
+                    desc="Analyzing text (GLiNER PII).",
+                    unit="columns",
+                )
+            )
+
+        for result in gliner_results:
             if isinstance(result, tuple) and len(result) == 3 and result[2] is not None:
                 _, _, err = result
                 raise err

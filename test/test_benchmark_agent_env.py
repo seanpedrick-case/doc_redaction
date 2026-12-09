@@ -87,7 +87,11 @@ def test_already_agent_type_skips(monkeypatch):
     assert os.environ[FLAG] == "0"
 
 
-AGENT_LLM_KEYS = ("BENCHMARK_LLM_BASE_URL", "AGENT_LLAMA_BASE_URL", "OPENAI_BASE_URL")
+AGENT_LLM_KEYS = (
+    "BENCHMARK_LLM_BASE_URL",
+    "AGENT_LLAMA_BASE_URL",
+    "DEEPEVAL_OPENAI_BASE_URL",
+)
 
 
 @pytest.fixture
@@ -202,112 +206,120 @@ def _fake_validator(bad_urls):
 
 
 def test_repair_openai_base_url_swaps_unreachable_shell_value(monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
     monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
-    written = rbs._repair_openai_base_url_for_host(
+    written = rbs._repair_deepeval_openai_base_url_for_host(
         include_agent_env=True,
         validator=_fake_validator({"http://llama-inference:8080/v1"}),
     )
     assert written == "http://localhost:8001/v1"
-    assert os.environ["OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://localhost:8001/v1"
 
 
 def test_repair_openai_base_url_keeps_reachable_value(monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://localhost:8001/v1")
     monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
-    written = rbs._repair_openai_base_url_for_host(
+    written = rbs._repair_deepeval_openai_base_url_for_host(
         include_agent_env=True, validator=_fake_validator(set())
     )
     assert written is None
-    assert os.environ["OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://localhost:8001/v1"
 
 
 def test_repair_openai_base_url_noop_for_main_only(monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
     monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
-    written = rbs._repair_openai_base_url_for_host(
+    written = rbs._repair_deepeval_openai_base_url_for_host(
         include_agent_env=False,
         validator=_fake_validator({"http://llama-inference:8080/v1"}),
     )
     assert written is None
-    assert os.environ["OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
 
 
 def test_repair_openai_base_url_noop_when_both_unreachable(monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
     monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:9999/v1")
-    written = rbs._repair_openai_base_url_for_host(
+    written = rbs._repair_deepeval_openai_base_url_for_host(
         include_agent_env=True,
         validator=_fake_validator(
             {"http://llama-inference:8080/v1", "http://localhost:9999/v1"}
         ),
     )
     assert written is None
-    assert os.environ["OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
 
 
 def test_parser_accepts_openai_base_url_flag():
     parser = rbs._build_parser(include_agent_env=True)
-    args = parser.parse_args(["--openai-base-url", "http://localhost:8001/v1"])
-    assert args.openai_base_url == "http://localhost:8001/v1"
+    args = parser.parse_args(["--deepeval-openai-base-url", "http://localhost:8001/v1"])
+    assert args.deepeval_openai_base_url == "http://localhost:8001/v1"
 
 
 def test_openai_base_url_override_forces_env(monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
     # Reachable loopback URL passes validation without network dependence.
-    err = rbs._apply_openai_base_url_override("http://127.0.0.1:9/v1", explicit=True)
+    err = rbs._apply_deepeval_openai_base_url_override(
+        "http://127.0.0.1:9/v1", explicit=True
+    )
     # Port 9 is almost certainly closed -> validation error, env untouched.
     assert err is not None
-    assert os.environ["OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
 
 
 def test_openai_base_url_override_noop_when_not_explicit(monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
-    err = rbs._apply_openai_base_url_override(
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    err = rbs._apply_deepeval_openai_base_url_override(
         "http://localhost:8001/v1", explicit=False
     )
     assert err is None
-    assert os.environ["OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
 
 
 def test_openai_base_url_override_sets_env_on_success(monkeypatch):
-    monkeypatch.setenv("OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
     monkeypatch.setattr(
         rbs, "_validate_llm_base_url", lambda url, *, timeout_s=5.0: None
     )
-    err = rbs._apply_openai_base_url_override("http://localhost:8001/v1", explicit=True)
+    err = rbs._apply_deepeval_openai_base_url_override(
+        "http://localhost:8001/v1", explicit=True
+    )
     assert err is None
-    assert os.environ["OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://localhost:8001/v1"
 
 
 def test_parser_accepts_openai_model_flag():
     parser = rbs._build_parser(include_agent_env=True)
-    args = parser.parse_args(["--openai-model", "unsloth/Qwen3.8-27B-GGUF"])
-    assert args.openai_model == "unsloth/Qwen3.8-27B-GGUF"
+    args = parser.parse_args(["--deepeval-openai-model", "unsloth/Qwen3.8-27B-GGUF"])
+    assert args.deepeval_openai_model == "unsloth/Qwen3.8-27B-GGUF"
 
 
 def test_openai_model_override_forces_env(monkeypatch):
-    monkeypatch.setenv("OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
-    rbs._apply_openai_model_override("unsloth/Qwen3.8-27B-GGUF", explicit=True)
-    assert os.environ["OPENAI_MODEL_NAME"] == "unsloth/Qwen3.8-27B-GGUF"
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    rbs._apply_deepeval_openai_model_override("unsloth/Qwen3.8-27B-GGUF", explicit=True)
+    assert os.environ["DEEPEVAL_OPENAI_MODEL_NAME"] == "unsloth/Qwen3.8-27B-GGUF"
 
 
 def test_openai_model_override_noop_when_not_explicit(monkeypatch):
-    monkeypatch.setenv("OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
-    rbs._apply_openai_model_override("unsloth/Qwen3.8-27B-GGUF", explicit=False)
-    assert os.environ["OPENAI_MODEL_NAME"] == "unsloth/Qwen4-35B-A3B-GGUF"
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    rbs._apply_deepeval_openai_model_override(
+        "unsloth/Qwen3.8-27B-GGUF", explicit=False
+    )
+    assert os.environ["DEEPEVAL_OPENAI_MODEL_NAME"] == "unsloth/Qwen4-35B-A3B-GGUF"
 
 
 def test_warn_judge_model_mismatch(monkeypatch, capsys):
-    monkeypatch.setenv("OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
     monkeypatch.setenv("AGENT_DEFAULT_MODEL", "unsloth/Qwen3.8-27B-GGUF")
     rbs._warn_judge_model_mismatch()
     out = capsys.readouterr().out
-    assert "Qwen4-35B" in out and "Qwen3.8-27B" in out and "--openai-model" in out
+    assert (
+        "Qwen4-35B" in out and "Qwen3.8-27B" in out and "--deepeval-openai-model" in out
+    )
 
 
 def test_warn_judge_model_mismatch_silent_when_aligned(monkeypatch, capsys):
-    monkeypatch.setenv("OPENAI_MODEL_NAME", "unsloth/Qwen3.8-27B-GGUF")
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "unsloth/Qwen3.8-27B-GGUF")
     monkeypatch.setenv("AGENT_DEFAULT_MODEL", "unsloth/Qwen3.8-27B-GGUF")
     rbs._warn_judge_model_mismatch()
     assert capsys.readouterr().out == ""

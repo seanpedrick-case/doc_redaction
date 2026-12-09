@@ -12,6 +12,7 @@ from tools.config import (
     CHOSEN_LLM_ENTITIES,
     CHOSEN_REDACT_ENTITIES,
     DEFAULT_PII_DETECTION_MODEL,
+    GLINER_PII_OPTION,
     INFERENCE_SERVER_PII_OPTION,
     LOCAL_OCR_MODEL_TEXT_EXTRACT_OPTION,
     LOCAL_PII_OPTION,
@@ -318,7 +319,7 @@ def handle_redaction_method_selection(redaction_method: str, pii_method: str):
 
     # Determine visibility of entity dropdowns based on PII method
     show_local_entities_init = show_pii_method and (
-        pii_method_for_visibility == LOCAL_PII_OPTION
+        pii_method_for_visibility in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
     )
     show_comprehend_entities_init = show_pii_method and (
         pii_method_for_visibility == AWS_PII_OPTION
@@ -464,8 +465,8 @@ def handle_pii_method_selection(pii_method: str):
         show_comprehend_entities = False
         is_llm_method = False
     else:
-        # Check if method is Local
-        show_local_entities = pii_method == LOCAL_PII_OPTION
+        # Check if method is Local or GLiNER (both use the local entity list)
+        show_local_entities = pii_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
         # Check if method is AWS Comprehend
         show_comprehend_entities = pii_method == AWS_PII_OPTION
         # Check if method is an LLM option
@@ -500,7 +501,7 @@ def handle_pii_method_selection_tabular(pii_method: str):
         show_comprehend_entities = False
         is_llm_method = False
     else:
-        show_local_entities = pii_method == LOCAL_PII_OPTION
+        show_local_entities = pii_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
         show_comprehend_entities = pii_method == AWS_PII_OPTION
         is_llm_method = (
             pii_method == LOCAL_TRANSFORMERS_LLM_PII_OPTION
@@ -915,8 +916,8 @@ def handle_main_pii_method_selection(pii_method):
             gr.update(visible=False),  # llm_custom_instructions
         )
 
-    # Check if method is Local
-    show_local_entities = pii_method == LOCAL_PII_OPTION
+    # Check if method is Local or GLiNER (both use the local entity list)
+    show_local_entities = pii_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
     # Check if method is AWS Comprehend
     show_comprehend_entities = pii_method == AWS_PII_OPTION
     # Check if method is an LLM option
