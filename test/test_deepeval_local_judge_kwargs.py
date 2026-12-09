@@ -206,3 +206,31 @@ def test_new_env_names_win_over_legacy(monkeypatch):
     assert judge is not None
     assert judge.base_url == "http://localhost:8001/v1"
     assert judge.name == "new-model"
+
+
+def test_tool_correctness_no_tool_calls_scores_zero_not_error(tmp_path):
+    """An agent turn with zero tool calls must score 0 (deterministic fallback),
+    not raise DeepEval's 'tools_called cannot be None'."""
+    pytest.importorskip("deepeval")
+    from post_run_eval import _score_deepeval_metric
+
+    gold = (
+        Path(__file__).resolve().parents[1]
+        / "agent-redact"
+        / "eval"
+        / "gold"
+        / "example_smoke"
+    )
+    row = _score_deepeval_metric(
+        name="tool_correctness",
+        gold_case_dir=gold,
+        run_dir=tmp_path,
+        task="redact",
+        tool_args={"tool_calls": []},
+        assistant_output="",
+        include_policy=False,
+        include_tool=True,
+        include_task=False,
+    )
+    assert row["pass"] is False
+    assert "No tool calls recorded" in row["reason"]

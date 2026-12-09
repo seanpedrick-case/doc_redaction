@@ -25,6 +25,17 @@ from typing import Any, Literal
 # unset knob never becomes a code-default "override" of the per-case gold settings.
 _PRISTINE_ENV = dict(os.environ)
 
+# Env keys written by this module's own CLI-flag application in main() (after the
+# _PRISTINE_ENV snapshot). config/agent.env must NOT clobber these — an explicitly
+# typed flag outranks every env file.
+_FLAG_SET_ENV_KEYS: set[str] = set()
+
+
+def _flag_set(key: str) -> None:
+    """Record an env key written by a CLI flag application (post-snapshot)."""
+    _FLAG_SET_ENV_KEYS.add(key)
+
+
 SurfaceChoice = Literal["agent", "main", "harness"]
 
 _EVAL = Path(__file__).resolve().parent
@@ -148,6 +159,7 @@ def _apply_gradio_url_env(url: str | None) -> None:
     value = (url or "").strip().rstrip("/")
     if value:
         os.environ["DOC_REDACTION_GRADIO_URL"] = value
+        _flag_set("DOC_REDACTION_GRADIO_URL")
 
 
 def _apply_llm_base_url_env(
@@ -170,8 +182,10 @@ def _apply_llm_base_url_env(
     if not value:
         return
     os.environ["AGENT_LLAMA_BASE_URL"] = value
+    _flag_set("AGENT_LLAMA_BASE_URL")
     if force_openai_base_url:
         os.environ["DEEPEVAL_OPENAI_BASE_URL"] = value
+        _flag_set("DEEPEVAL_OPENAI_BASE_URL")
     else:
         os.environ.setdefault("DEEPEVAL_OPENAI_BASE_URL", value)
     try:
@@ -268,6 +282,7 @@ def _apply_deepeval_openai_base_url_override(
     if url_error:
         return url_error
     os.environ["DEEPEVAL_OPENAI_BASE_URL"] = openai_base_url.strip()
+    _flag_set("DEEPEVAL_OPENAI_BASE_URL")
     return None
 
 
@@ -282,6 +297,7 @@ def _apply_deepeval_openai_model_override(
     """
     if openai_model and explicit:
         os.environ["DEEPEVAL_OPENAI_MODEL_NAME"] = openai_model.strip()
+        _flag_set("DEEPEVAL_OPENAI_MODEL_NAME")
 
 
 def _warn_judge_model_mismatch() -> None:
@@ -350,9 +366,12 @@ def _apply_vlm_endpoint_env(llm_base_url: str | None, model: str | None) -> None
         return
     base = value[:-3] if value.endswith("/v1") else value
     os.environ["INFERENCE_SERVER_API_URL"] = base
+    _flag_set("INFERENCE_SERVER_API_URL")
     if (model or "").strip():
         os.environ["DEFAULT_INFERENCE_SERVER_VLM_MODEL"] = model.strip()
         os.environ["INFERENCE_SERVER_MODEL_NAME"] = model.strip()
+        _flag_set("DEFAULT_INFERENCE_SERVER_VLM_MODEL")
+        _flag_set("INFERENCE_SERVER_MODEL_NAME")
 
 
 def _git_commit_short() -> str:
@@ -1741,7 +1760,11 @@ def _apply_agent_env_for_agentic_surfaces(surfaces: set[SurfaceChoice]) -> None:
     for key, value in dotenv_values(agent_env).items():
         if not key or value is None:
             continue
+        # Real shell/compose env (snapshot at import) wins; so do keys written by
+        # explicitly typed CLI flags in main() — the snapshot predates those.
         if key in _PRISTINE_ENV and key not in always_apply:
+            continue
+        if key in _FLAG_SET_ENV_KEYS:
             continue
         os.environ[key] = str(value)
         applied += 1
@@ -2293,12 +2316,8 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = argv if argv is not None else sys.argv[1:]
     argv_flags = {tok.split("=", 1)[0] for tok in raw_argv if tok.startswith("--")}
     llm_base_url_explicit = "--llm-base-url" in argv_flags
-    deepeval_deepeval_deepeval_deepeval_openai_base_url_explicit = (
-        "--deepeval-openai-base-url" in argv_flags
-    )
-    deepeval_deepeval_deepeval_deepeval_openai_model_explicit = (
-        "--deepeval-openai-model" in argv_flags
-    )
+    deepeval_openai_base_url_explicit = "--deepeval-openai-base-url" in argv_flags
+    deepeval_openai_model_explicit = "--deepeval-openai-model" in argv_flags
 
     # Fail-fast validate the agent-LLM URL only when an agentic surface will use
     # it, or the user typed --llm-base-url explicitly. A main-only run can inherit
@@ -2322,17 +2341,14 @@ def main(argv: list[str] | None = None) -> int:
     # so the file cannot clobber it.
     openai_url_error = _apply_deepeval_openai_base_url_override(
         args.deepeval_openai_base_url,
-        explicit=deepeval_deepeval_deepeval_deepeval_openai_base_url_explicit,
+        explicit=deepeval_openai_base_url_explicit,
     )
     if openai_url_error:
         print(openai_url_error, file=sys.stderr)
         return 2
     # TCP-accept is not readiness: wait for /v1/models to answer HTTP 200 so a
     # still-loading model server doesn't fail every judge call mid-run.
-    if (
-        args.deepeval_openai_base_url
-        and deepeval_deepeval_deepeval_deepeval_openai_base_url_explicit
-    ):
+    if args.deepeval_openai_base_url and deepeval_openai_base_url_explicit:
         ready_error = _wait_for_http_models(args.deepeval_openai_base_url)
         if ready_error:
             print(f"--deepeval-openai-base-url {ready_error}", file=sys.stderr)
@@ -2342,7 +2358,7 @@ def main(argv: list[str] | None = None) -> int:
     # (config/app_config.env can pin a model that is no longer served).
     _apply_deepeval_openai_model_override(
         args.deepeval_openai_model,
-        explicit=deepeval_deepeval_deepeval_deepeval_openai_model_explicit,
+        explicit=deepeval_openai_model_explicit,
     )
 
     try:

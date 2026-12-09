@@ -767,9 +767,24 @@ def _score_deepeval_metric(
             "reason": str(exc),
         }
 
+    observed_tools: list[Any] = []
+    for call in tool_args.get("tool_calls") or []:
+        if isinstance(call, dict):
+            tname = str(call.get("tool") or call.get("name") or "").strip()
+            if tname:
+                observed_tools.append(ToolCall(name=tname))
+
     if not metrics:
         if name == "tool_correctness":
-            return _deterministic_tool_match(gold_case_dir, tool_args)
+            fallback = _deterministic_tool_match(gold_case_dir, tool_args)
+            if not observed_tools:
+                # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an
+                # agent turn that made no tool calls is a scored failure, not an error.
+                fallback["reason"] = (
+                    "No tool calls recorded for this run. "
+                    + str(fallback.get("reason") or "")
+                ).strip()
+            return fallback
         if name == "task_completion":
             from deepeval_metrics import _deepeval_judge_model
 
@@ -782,13 +797,6 @@ def _score_deepeval_metric(
         return _skipped(name, "No metric configured for this run.")
 
     metric = metrics[-1]
-    observed_tools: list[Any] = []
-    for call in tool_args.get("tool_calls") or []:
-        if isinstance(call, dict):
-            tname = str(call.get("tool") or call.get("name") or "").strip()
-            if tname:
-                observed_tools.append(ToolCall(name=tname))
-
     payload = json.dumps(
         {
             "gold_case": str(gold_case_dir.resolve()) if gold_case_dir.is_dir() else "",
@@ -797,6 +805,14 @@ def _score_deepeval_metric(
     )
     gold_for_tools = gold_case_dir if gold_case_dir.is_dir() else run_dir
     expected_tools = expected_tool_calls(gold_for_tools)
+    # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an agent turn
+    # that made no tool calls is a scored failure, not a metric error.
+    if name == "tool_correctness" and not observed_tools:
+        fallback = _deterministic_tool_match(gold_case_dir, tool_args)
+        fallback["reason"] = (
+            "No tool calls recorded for this run. " + str(fallback.get("reason") or "")
+        ).strip()
+        return fallback
     test_case = LLMTestCase(
         input=task,
         actual_output=_task_completion_actual_output(assistant_output),

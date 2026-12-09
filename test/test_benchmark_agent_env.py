@@ -358,3 +358,30 @@ def test_wait_for_http_models_retries_until_deadline():
         "http://localhost:8001/v1", timeout_s=0.1, opener=opener
     )
     assert err is not None and "not ready" in err and "connection refused" in err
+
+
+def test_flag_set_env_key_survives_agent_env_apply(fake_agent_env_repo, monkeypatch):
+    """An explicitly typed CLI flag (recorded post-snapshot) must not be
+    clobbered by config/agent.env's value for the same key."""
+    (fake_agent_env_repo / "config" / "agent.env").write_text(
+        "AGENT_LLAMA_BASE_URL=http://localhost:8001/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rbs, "_FLAG_SET_ENV_KEYS", set())
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8002/v1")
+    rbs._flag_set("AGENT_LLAMA_BASE_URL")
+    rbs._apply_agent_env_for_agentic_surfaces({"agent"})
+    assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://localhost:8002/v1"
+
+
+def test_agent_env_apply_still_overrides_non_flag_keys(
+    fake_agent_env_repo, monkeypatch
+):
+    (fake_agent_env_repo / "config" / "agent.env").write_text(
+        "AGENT_LLAMA_BASE_URL=http://localhost:8001/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rbs, "_FLAG_SET_ENV_KEYS", set())
+    monkeypatch.delenv("AGENT_LLAMA_BASE_URL", raising=False)
+    rbs._apply_agent_env_for_agentic_surfaces({"agent"})
+    assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://localhost:8001/v1"
