@@ -220,24 +220,59 @@ def _apply_provider_env(provider: str | None, model: str | None) -> None:
 def _consume_prompt_events(
     runtime: Any, prompt: str, *, timeout_s: float
 ) -> TurnResult:
+    # The deadline must also fire while the event generator is blocked (e.g. a
+    # hung LLM/tool stream that never yields the next event), so the generator
+    # runs on a daemon thread feeding a queue that we poll with the remaining
+    # time budget. Checking the deadline only per yielded event would hang
+    # forever on a silent stall.
+    import queue
+    import threading
+
     from agent_runtime import AgentStreamEvent
 
     events: list[Any] = []
     deadline = time.monotonic() + max(1.0, timeout_s)
     error: str | None = None
-    try:
-        for event in runtime.prompt_events(prompt):
-            if time.monotonic() > deadline:
-                runtime.abort()
-                error = f"Timed out after {timeout_s}s"
-                break
-            events.append(event)
-            if isinstance(event, AgentStreamEvent) and event.kind == "error":
-                error = event.text or "Agent error"
-            if isinstance(event, AgentStreamEvent) and event.kind == "done":
-                break
-    except Exception as exc:
-        error = str(exc)
+    _SENTINEL = object()
+    _q: "queue.Queue[Any]" = queue.Queue()
+
+    def _pump() -> None:
+        try:
+            for event in runtime.prompt_events(prompt):
+                _q.put(event)
+        except Exception as exc:  # surfaced to the consumer below
+            _q.put(exc)
+        finally:
+            _q.put(_SENTINEL)
+
+    threading.Thread(target=_pump, daemon=True).start()
+    timed_out = False
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        try:
+            item = _q.get(timeout=remaining)
+        except queue.Empty:
+            timed_out = True
+            break
+        if item is _SENTINEL:
+            break
+        if isinstance(item, Exception):
+            error = str(item)
+            break
+        events.append(item)
+        if isinstance(item, AgentStreamEvent) and item.kind == "error":
+            error = item.text or "Agent error"
+        if isinstance(item, AgentStreamEvent) and item.kind == "done":
+            break
+    if timed_out:
+        try:
+            runtime.abort()
+        except Exception:
+            pass
+        error = f"Timed out after {timeout_s}s"
     tool_args = record_tool_calls_from_events(events)
     return TurnResult(
         orchestrator=str(getattr(runtime, "orchestrator", "")),
