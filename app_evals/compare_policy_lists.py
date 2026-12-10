@@ -15,9 +15,9 @@ Observed lists usually come from recorded tool args::
 
 Example::
 
-    python agent-redact/eval/compare_policy_lists.py \\
-      --gold agent-redact/eval/gold/example_smoke \\
-      --observed agent-redact/eval/gold/example_smoke/tool_args.json \\
+    python app_evals/compare_policy_lists.py \\
+      --gold app_evals/gold/example_smoke \\
+      --observed app_evals/gold/example_smoke/tool_args.json \\
       --min-must-redact-recall 0.9
 """
 

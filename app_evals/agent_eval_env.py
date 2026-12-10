@@ -16,9 +16,7 @@ def _warn_legacy_once(old_name: str, new_name: str) -> None:
     if old_name in _WARNED_LEGACY:
         return
     _WARNED_LEGACY.add(old_name)
-    msg = (
-        f"{old_name} is deprecated; use {new_name}. " "See agent-redact/eval/README.md."
-    )
+    msg = f"{old_name} is deprecated; use {new_name}. " "See app_evals/README.md."
     logger.warning(msg)
     warnings.warn(msg, DeprecationWarning, stacklevel=3)
 
@@ -43,7 +41,7 @@ def _env_truthy(name: str, *, legacy: str | None = None, default: bool = False) 
 
 
 def default_gold_root(repo_root: Path) -> Path:
-    return (repo_root / "agent-redact" / "eval" / "gold").resolve()
+    return (repo_root / "app_evals" / "gold").resolve()
 
 
 def resolve_gold_root(repo_root: Path) -> Path:

@@ -3,11 +3,11 @@
 
 Example::
 
-    python agent-redact/eval/run_agent_regression.py \\
-        --gold agent-redact/eval/gold/example_smoke --gates-only
+    python app_evals/run_agent_regression.py \\
+        --gold app_evals/gold/example_smoke --gates-only
 
-    python agent-redact/eval/run_agent_regression.py \\
-        --gold agent-redact/eval/gold/example_live \\
+    python app_evals/run_agent_regression.py \\
+        --gold app_evals/gold/example_live \\
         --orchestrator langgraph
 """
 
@@ -29,8 +29,8 @@ OrchestratorChoice = Literal["langgraph", "pi", "both"]
 
 def _repo_paths() -> tuple[Path, Path, Path]:
     eval_dir = Path(__file__).resolve().parent
-    agent_redact = eval_dir.parent
-    repo_root = agent_redact.parent
+    repo_root = eval_dir.parent
+    agent_redact = repo_root / "agent-redact"
     return repo_root, agent_redact, eval_dir
 
 
@@ -49,6 +49,18 @@ def _ensure_agent_imports() -> tuple[Path, Path, Path]:
             sys.path.insert(0, text)
     if str(eval_dir) not in sys.path:
         sys.path.insert(0, str(eval_dir))
+    # Guard against a stale build artifact (e.g. build/lib/tools) shadowing the
+    # real tools package: if tools was already imported from outside the repo,
+    # drop it so the next import resolves to the repo copy. Otherwise
+    # secure_path_utils would treat build/lib as the app repo root and reject
+    # all real paths ("Path must be under the app repo, ...").
+    stale = sys.modules.get("tools")
+    if stale is not None and getattr(stale, "__file__", ""):
+        if not Path(stale.__file__).resolve().is_relative_to(repo_root.resolve()):
+            for name in [
+                m for m in sys.modules if m == "tools" or m.startswith("tools.")
+            ]:
+                del sys.modules[name]
     return repo_root, agent_redact, eval_dir
 
 

@@ -111,6 +111,13 @@ mcp = [
     "gradio[mcp]>=6.33.0,<7"
 ]
 
+# Extra dependencies for the GLiNER zero-shot PII detection method (SHOW_GLINER_PII_OPTIONS=True)
+# torch/transformers are already core dependencies; the model weights are downloaded
+# from Hugging Face on first use (GLINER_MODEL_NAME, e.g. urchade/gliner_multi-v2.1 or nvidia/gliner-PII)
+gliner = [
+    "gliner>=0.2.21,<1",
+]
+
 [project.urls]
 Homepage = "https://seanpedrick-case.github.io/doc_redaction/"
 Repository = "https://github.com/seanpedrick-case/doc_redaction"
@@ -171,7 +178,7 @@ target-version = ['py310']
 [tool.pytest.ini_options]
 markers = [
     "integration: optional slow tests (CLI PDF smoke; set PYTEST_CLI_INTEGRATION=1 where needed)",
-    "live_agent: local compose + orchestrator LLM + redaction backend (see agent-redact/eval/README.md §5)",
+    "live_agent: local compose + orchestrator LLM + redaction backend (see app_evals/README.md §5)",
     "deepeval_judge: optional DeepEval LLM-as-judge metrics (cloud judge API)",
 ]
 filterwarnings = [

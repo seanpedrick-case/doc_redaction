@@ -348,7 +348,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    repo_root = Path(__file__).resolve().parents[2]
+    repo_root = Path(__file__).resolve().parents[1]
     from agent_eval_env import resolve_gold_root
 
     root = args.gold_root or resolve_gold_root(repo_root)

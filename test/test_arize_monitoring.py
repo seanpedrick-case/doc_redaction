@@ -12,14 +12,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-_AGENT_REDACT = Path(__file__).resolve().parents[1] / "agent-redact"
-if str(_AGENT_REDACT) not in sys.path:
-    sys.path.insert(0, str(_AGENT_REDACT))
+_REPO = Path(__file__).resolve().parents[1]
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
 
 
 def _reload_arize_monitoring():
     """Reload module so ``_INITIALIZED`` resets between tests."""
-    import eval.arize_monitoring as mod
+    import app_evals.arize_monitoring as mod
 
     importlib.reload(mod)
     return mod
@@ -71,18 +71,17 @@ def test_setup_disabled_when_env_unset():
 
 
 def test_setup_idempotent_across_duplicate_module_imports(monkeypatch):
-    """``agent-redact/eval`` on sys.path loads the same file as two module names."""
+    """``app_evals`` on sys.path loads the same file as two module names."""
     monkeypatch.setenv("ARIZE_TRACING_ENABLED", "true")
     monkeypatch.setenv("ARIZE_BACKEND", "phoenix")
     monkeypatch.setenv("PHOENIX_COLLECTOR_ENDPOINT", "http://127.0.0.1:6006")
 
-    eval_dir = _AGENT_REDACT / "eval"
-    agent_dir = _AGENT_REDACT
-    for path in (str(agent_dir), str(eval_dir)):
+    eval_dir = _REPO / "app_evals"
+    for path in (str(_REPO), str(eval_dir)):
         if path not in sys.path:
             sys.path.insert(0, path)
 
-    for name in ("eval.arize_monitoring", "arize_monitoring"):
+    for name in ("app_evals.arize_monitoring", "arize_monitoring"):
         sys.modules.pop(name, None)
 
     mock_register = MagicMock(return_value=SimpleNamespace(name="provider"))
@@ -95,7 +94,8 @@ def test_setup_idempotent_across_duplicate_module_imports(monkeypatch):
         sys.modules, {"phoenix": phoenix_pkg, "phoenix.otel": phoenix_otel}
     ):
         from arize_monitoring import setup_arize_ax_tracing as setup_flat
-        from eval.arize_monitoring import setup_arize_ax_tracing as setup_eval
+
+        from app_evals.arize_monitoring import setup_arize_ax_tracing as setup_eval
 
         assert setup_eval(instrument_langchain=False) is True
         assert setup_flat(instrument_langchain=False) is True

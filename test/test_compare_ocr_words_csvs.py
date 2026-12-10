@@ -1,4 +1,4 @@
-"""Unit tests for agent-redact/eval/compare_ocr_words_csvs.py."""
+"""Unit tests for app_evals/compare_ocr_words_csvs.py."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[1]
-_EVAL = _REPO / "agent-redact" / "eval"
+_EVAL = _REPO / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 

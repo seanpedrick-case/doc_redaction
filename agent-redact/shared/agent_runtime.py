@@ -179,7 +179,7 @@ class PiAgentRuntime(AgentRuntime):
                     yield AgentStreamEvent(kind="status", text=str(event))
 
         try:
-            from eval.arize_monitoring import iter_pi_events_with_tracing
+            from app_evals.arize_monitoring import iter_pi_events_with_tracing
         except ImportError:
             yield from _mapped()
             return
@@ -241,7 +241,7 @@ def create_agent_runtime(session_hash: str | None = None) -> AgentRuntime:
     if orchestrator == "langgraph":
         # Must run before LangGraph/LangChain imports (OpenInference patch order).
         try:
-            from eval.arize_monitoring import setup_arize_ax_tracing
+            from app_evals.arize_monitoring import setup_arize_ax_tracing
 
             setup_arize_ax_tracing()
         except ImportError:
@@ -260,7 +260,7 @@ def create_agent_runtime(session_hash: str | None = None) -> AgentRuntime:
     # Pi: register Phoenix/AX exporter without LangChainInstrumentor; spans come
     # from iter_pi_events_with_tracing over the RPC event stream.
     try:
-        from eval.arize_monitoring import setup_arize_ax_tracing
+        from app_evals.arize_monitoring import setup_arize_ax_tracing
 
         setup_arize_ax_tracing(instrument_langchain=False)
     except ImportError:

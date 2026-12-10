@@ -59,13 +59,13 @@ agent-redact/RedactionAgent/*
 .env
 .certs/*
 agent-redact/RedactionAgent/__pycache__/*
-agent-redact/eval/gold/*
-!agent-redact/eval/gold/README.md
-!agent-redact/eval/gold/example_smoke/
-!agent-redact/eval/gold/example_smoke/**
-!agent-redact/eval/gold/example_live/
-!agent-redact/eval/gold/example_live/**
-agent-redact/eval/gold/**/*.pdf
-agent-redact/eval/outputs/*
+app_evals/gold/*
+!app_evals/gold/README.md
+!app_evals/gold/example_smoke/
+!app_evals/gold/example_smoke/**
+!app_evals/gold/example_live/
+!app_evals/gold/example_live/**
+app_evals/gold/**/*.pdf
+app_evals/outputs/*
 .vscode/*
 

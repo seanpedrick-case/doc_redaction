@@ -139,7 +139,7 @@ def write_session_post_run_eval(
     ``eval_task_context``).
     """
     try:
-        from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+        from app_evals.arize_monitoring import agent_eval_deepeval_tracing_enabled
     except ImportError:
         from arize_monitoring import agent_eval_deepeval_tracing_enabled
 
@@ -695,6 +695,21 @@ def _deterministic_policy_only(*, run_dir: Path, gold_case_dir: Path) -> dict[st
     }
 
 
+def _task_completion_actual_output(assistant_output: str) -> str:
+    """
+    DeepEval's TaskCompletionMetric rejects an empty ``actual_output`` with a
+    validation error; substitute an explicit placeholder so an agent turn that
+    produced no final message scores 0 with a meaningful reason (fail closed)
+    instead of erroring the metric.
+    """
+    text = (assistant_output or "").strip()
+    if not text:
+        text = (
+            "(no final assistant message captured — the agent turn produced no output)"
+        )
+    return text[:12000]
+
+
 def _score_deepeval_metric(
     *,
     name: str,
@@ -752,9 +767,24 @@ def _score_deepeval_metric(
             "reason": str(exc),
         }
 
+    observed_tools: list[Any] = []
+    for call in tool_args.get("tool_calls") or []:
+        if isinstance(call, dict):
+            tname = str(call.get("tool") or call.get("name") or "").strip()
+            if tname:
+                observed_tools.append(ToolCall(name=tname))
+
     if not metrics:
         if name == "tool_correctness":
-            return _deterministic_tool_match(gold_case_dir, tool_args)
+            fallback = _deterministic_tool_match(gold_case_dir, tool_args)
+            if not observed_tools:
+                # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an
+                # agent turn that made no tool calls is a scored failure, not an error.
+                fallback["reason"] = (
+                    "No tool calls recorded for this run. "
+                    + str(fallback.get("reason") or "")
+                ).strip()
+            return fallback
         if name == "task_completion":
             from deepeval_metrics import _deepeval_judge_model
 
@@ -767,13 +797,6 @@ def _score_deepeval_metric(
         return _skipped(name, "No metric configured for this run.")
 
     metric = metrics[-1]
-    observed_tools: list[Any] = []
-    for call in tool_args.get("tool_calls") or []:
-        if isinstance(call, dict):
-            tname = str(call.get("tool") or call.get("name") or "").strip()
-            if tname:
-                observed_tools.append(ToolCall(name=tname))
-
     payload = json.dumps(
         {
             "gold_case": str(gold_case_dir.resolve()) if gold_case_dir.is_dir() else "",
@@ -782,9 +805,17 @@ def _score_deepeval_metric(
     )
     gold_for_tools = gold_case_dir if gold_case_dir.is_dir() else run_dir
     expected_tools = expected_tool_calls(gold_for_tools)
+    # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an agent turn
+    # that made no tool calls is a scored failure, not a metric error.
+    if name == "tool_correctness" and not observed_tools:
+        fallback = _deterministic_tool_match(gold_case_dir, tool_args)
+        fallback["reason"] = (
+            "No tool calls recorded for this run. " + str(fallback.get("reason") or "")
+        ).strip()
+        return fallback
     test_case = LLMTestCase(
         input=task,
-        actual_output=(assistant_output or "")[:12000],
+        actual_output=_task_completion_actual_output(assistant_output),
         expected_output=payload,
         tools_called=observed_tools or None,
         expected_tools=expected_tools or None,
@@ -809,11 +840,15 @@ def _score_deepeval_metric(
         return row
     except Exception as exc:
         duration_s = round(time.perf_counter() - judge_start, 3)
-        print(f"[deepeval] {name}: ERROR after {duration_s}s: {exc}", flush=True)
+        # httpx/openai wrap the real cause (ECONNREFUSED vs proxy refusal etc.);
+        # surface the chain so "Connection error." is diagnosable.
+        cause = exc.__cause__ or exc.__context__
+        detail = f"{exc} (cause: {cause!r})" if cause else str(exc)
+        print(f"[deepeval] {name}: ERROR after {duration_s}s: {detail}", flush=True)
         if name == "tool_correctness":
             fallback = _deterministic_tool_match(gold_case_dir, tool_args)
             fallback["reason"] = (
-                f"{fallback.get('reason', '')} (DeepEval: {exc})".strip()
+                f"{fallback.get('reason', '')} (DeepEval: {detail})".strip()
             )
             fallback["duration_s"] = duration_s
             return fallback
@@ -822,7 +857,7 @@ def _score_deepeval_metric(
             "pass": False,
             "skipped": False,
             "score": 0.0,
-            "reason": str(exc),
+            "reason": detail,
             "duration_s": duration_s,
         }
 

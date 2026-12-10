@@ -179,6 +179,7 @@ from tools.config import (
     AZURE_OPENAI_INFERENCE_ENDPOINT,
     BEDROCK_VLM_TEXT_EXTRACT_OPTION,
     CHOSEN_COMPREHEND_ENTITIES,
+    CHOSEN_GLINER_ENTITIES,
     CHOSEN_LLM_ENTITIES,
     CHOSEN_LLM_PII_INFERENCE_METHOD,
     CHOSEN_LOCAL_MODEL_INTRO_TEXT,
@@ -267,10 +268,12 @@ from tools.config import (
     FILL_SCREEN_WIDTH,
     FULL_COMPREHEND_ENTITY_LIST,
     FULL_ENTITY_LIST,
+    FULL_GLINER_ENTITY_LIST,
     FULL_LLM_ENTITY_LIST,
     GEMINI_API_KEY,
     GET_COST_CODES,
     GET_DEFAULT_ALLOW_LIST,
+    GLINER_PII_OPTION,
     GRADIO_SERVER_NAME,
     GRADIO_SERVER_PORT,
     GRADIO_TEMP_DIR,
@@ -658,7 +661,7 @@ ocr_example_files = [
 initial_show_pii_method = SHOW_PII_IDENTIFICATION_OPTIONS  # Default is "Redact all PII"
 default_pii_method = DEFAULT_PII_DETECTION_MODEL
 initial_show_local_entities = initial_show_pii_method and (
-    default_pii_method == LOCAL_PII_OPTION
+    default_pii_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
 )
 initial_show_comprehend_entities = initial_show_pii_method and (
     default_pii_method == AWS_PII_OPTION
@@ -688,8 +691,16 @@ walkthrough_file_input = gr.File(
 )
 
 walkthrough_in_redact_entities = gr.Dropdown(
-    value=CHOSEN_REDACT_ENTITIES,
-    choices=FULL_ENTITY_LIST,
+    value=(
+        CHOSEN_GLINER_ENTITIES
+        if default_pii_method == GLINER_PII_OPTION
+        else CHOSEN_REDACT_ENTITIES
+    ),
+    choices=(
+        FULL_GLINER_ENTITY_LIST
+        if default_pii_method == GLINER_PII_OPTION
+        else FULL_ENTITY_LIST
+    ),
     multiselect=True,
     label="Local PII identification model (click empty space in box for full list)",
     visible=initial_show_local_entities,
@@ -926,8 +937,16 @@ pii_identification_method_drop = gr.Radio(
 )
 
 in_redact_entities = gr.Dropdown(
-    value=CHOSEN_REDACT_ENTITIES,
-    choices=FULL_ENTITY_LIST,
+    value=(
+        CHOSEN_GLINER_ENTITIES
+        if default_pii_method == GLINER_PII_OPTION
+        else CHOSEN_REDACT_ENTITIES
+    ),
+    choices=(
+        FULL_GLINER_ENTITY_LIST
+        if default_pii_method == GLINER_PII_OPTION
+        else FULL_ENTITY_LIST
+    ),
     multiselect=True,
     label="Local PII identification model (click empty space in box for full list)",
     visible=initial_show_local_entities,

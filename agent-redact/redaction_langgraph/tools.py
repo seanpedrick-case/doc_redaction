@@ -14,6 +14,10 @@ _SHARED_DIR = Path(__file__).resolve().parents[1] / "shared"
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if (_REPO_ROOT / "app_evals").is_dir() and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 from remote_redaction import (  # noqa: E402
     DEFAULT_REDACT_ENTITIES,
     call_doc_redact,
@@ -2316,7 +2320,7 @@ def run_verify_coverage(
     if redacted_pdf is not None:
         payload["redacted_pdf"] = str(redacted_pdf)
     try:
-        from eval.arize_monitoring import annotate_current_span_with_coverage
+        from app_evals.arize_monitoring import annotate_current_span_with_coverage
 
         annotate_current_span_with_coverage(payload)
     except Exception:  # noqa: BLE001 — never break the tool for telemetry

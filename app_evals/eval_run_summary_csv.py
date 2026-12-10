@@ -92,7 +92,7 @@ def agent_eval_run_summary_csv_enabled() -> bool:
     if raw in {"1", "true", "yes", "on"}:
         return True
     try:
-        from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+        from app_evals.arize_monitoring import agent_eval_deepeval_tracing_enabled
     except ImportError:
         from arize_monitoring import agent_eval_deepeval_tracing_enabled
 
@@ -274,6 +274,7 @@ def _model_label() -> str:
     model = (
         (os.environ.get("AGENT_DEFAULT_MODEL") or "").strip()
         or (os.environ.get("AGENT_LLAMA_MODEL_ID") or "").strip()
+        or (os.environ.get("DEEPEVAL_OPENAI_MODEL_NAME") or "").strip()
         or (os.environ.get("OPENAI_MODEL_NAME") or "").strip()
     )
     if provider and model:

@@ -97,11 +97,11 @@ Instruction-tied product QA: does the agent’s `*_review_file.csv` (and optiona
 [`run_policy_gate.py`](run_policy_gate.py) wraps [`tools/verify_redaction_coverage.py`](../../tools/verify_redaction_coverage.py) — the same logic as the LangGraph `verify_coverage` tool.
 
 ```bash
-python agent-redact/eval/run_policy_gate.py \
-  --gold agent-redact/eval/gold/example_smoke
+python app_evals/run_policy_gate.py \
+  --gold app_evals/gold/example_smoke
 
 # Or explicit paths:
-python agent-redact/eval/run_policy_gate.py \
+python app_evals/run_policy_gate.py \
   --review-csv path/to/*_review_file.csv \
   --ocr-words-csv path/to/*ocr_results_with_words*.csv \
   --must-redact-file must_redact.txt \
@@ -190,8 +190,8 @@ This matters for Gradio: if the agent never passes `must_redact`, live `verify_c
 ### Primary: set F1 vs gold lists
 
 ```bash
-python agent-redact/eval/compare_policy_lists.py \
-  --gold agent-redact/eval/gold/example_smoke \
+python app_evals/compare_policy_lists.py \
+  --gold app_evals/gold/example_smoke \
   --min-must-redact-recall 0.9 \
   --min-must-not-redact-recall 0.9 \
   --require-guardrail \
@@ -212,8 +212,8 @@ Capture `tool_args.json` from Phoenix/Gradio tool events or a harness that recor
 Run application scoring twice (compliance = **gold** lists; agent lists are diagnostic):
 
 ```bash
-python agent-redact/eval/run_policy_gate.py \
-  --gold agent-redact/eval/gold/example_smoke \
+python app_evals/run_policy_gate.py \
+  --gold app_evals/gold/example_smoke \
   --dual
 ```
 
@@ -276,13 +276,13 @@ Threshold **0.85** default (`AGENT_EVAL_GOLD_IOU_THRESHOLD`). Legacy also suppor
 | `AGENT_EVAL_GOLD_CORE_AGENT_OVERLAP` | `0.05` | Min intersection/area(agent) for precision TP |
 
 ```bash
-python agent-redact/eval/compare_review_csvs.py \
+python app_evals/compare_review_csvs.py \
   gold/example_smoke/ideal_review_file.csv \
   gold/example_smoke/agent_review_file.csv \
   --scoring core_coverage --iou-threshold 0.85
 
 # Legacy greedy matcher
-python agent-redact/eval/compare_review_csvs.py gold.csv agent.csv \
+python app_evals/compare_review_csvs.py gold.csv agent.csv \
   --scoring legacy_box_match --mode gold_contained --many-to-one --min-f1 0.85
 ```
 
@@ -355,23 +355,23 @@ Set **`AGENT_ORCHESTRATOR`** to `langgraph` or `pi` before running the harness (
 
    ```powershell
    # Windows
-   .\agent-redact\eval\run_local_agent_eval.ps1 -Gold agent-redact/eval/gold/example_live -Orchestrator langgraph
+   .\agent-redact\eval\run_local_agent_eval.ps1 -Gold app_evals/gold/example_live -Orchestrator langgraph
 
    # Linux/macOS
-   GOLD=agent-redact/eval/gold/example_live ORCHESTRATOR=langgraph \
-     ./agent-redact/eval/run_local_agent_eval.sh
+   GOLD=app_evals/gold/example_live ORCHESTRATOR=langgraph \
+     ./app_evals/run_local_agent_eval.sh
    ```
 
    Or directly:
 
    ```bash
-   python agent-redact/eval/run_agent_regression.py \
-     --gold agent-redact/eval/gold/example_live \
+   python app_evals/run_agent_regression.py \
+     --gold app_evals/gold/example_live \
      --orchestrator langgraph
 
    # Offline scoring only (recorded CSVs / example_smoke):
-   python agent-redact/eval/run_agent_regression.py \
-     --gold agent-redact/eval/gold/example_smoke --gates-only
+   python app_evals/run_agent_regression.py \
+     --gold app_evals/gold/example_smoke --gates-only
    ```
 
 4. Outputs land under [`eval/runs/`](runs/) (`agent_review_file.csv`, `tool_args.json`, `policy_gate.json`, `gold_geometry.json`, `ocr_gold.json`, …).
@@ -384,7 +384,7 @@ Set **`AGENT_ORCHESTRATOR`** to `langgraph` or `pi` before running the harness (
    deepeval inspect   # requires pip install "deepeval[inspect]"
    ```
 
-   **DeepEval metrics:** offline pytest uses custom **`PolicyStrictMetric`** only. Live runs can add DeepEval **`ToolCorrectnessMetric`** + **`TaskCompletionMetric`** via [`build_regression_deepeval_metrics()`](deepeval_metrics.py) (set `AGENT_EVAL_DEEPEVAL_TRACING=1` for LangGraph tool traces; **TaskCompletion** judge via **`USE_BEDROCK_JUDGE=1`** / Bedrock provider auto-select, or OpenAI-compatible **`USE_OPENAI_MODEL`** / **`USE_LOCAL_MODEL`**). See [`example_commands.txt`](example_commands.txt). Product pass/fail should still rely on policy gate / gold F1 ([§4](#4-llm-as-judge-optional-reporting)).
+   **DeepEval metrics:** offline pytest uses custom **`PolicyStrictMetric`** only. Live runs can add DeepEval **`ToolCorrectnessMetric`** + **`TaskCompletionMetric`** via [`build_regression_deepeval_metrics()`](deepeval_metrics.py) (set `AGENT_EVAL_DEEPEVAL_TRACING=1` for LangGraph tool traces; **TaskCompletion** judge via **`USE_BEDROCK_JUDGE=1`** / Bedrock provider auto-select, or OpenAI-compatible **`USE_DEEPEVAL_OPENAI_MODEL`** / **`USE_LOCAL_MODEL`**). See [`example_commands.txt`](example_commands.txt). Local judges (llama.cpp & co.) are sent `chat_template_kwargs={"enable_thinking": false}` in the request body (via the OpenAI SDK's `extra_body`, since `create()` rejects unknown top-level kwargs) by default, so hybrid reasoning models don't burn the per-attempt timeout in chain-of-thought — opt out with **`DEEPEVAL_LOCAL_DISABLE_THINKING=0`**, or set **`DEEPEVAL_LOCAL_GENERATION_KWARGS`** to a JSON object (e.g. `{"max_tokens": 4096}`) for full control of the extra body fields. Local judges also bypass proxy env vars (`httpx.Client(trust_env=False)`) so a stray `HTTP(S)_PROXY` in the shell can't send `localhost` judge calls through a proxy — set **`DEEPEVAL_LOCAL_TRUST_ENV=1`** to honor them. Product pass/fail should still rely on policy gate / gold F1 ([§4](#4-llm-as-judge-optional-reporting)).
 
    **Gradio agent UI:** with `AGENT_EVAL_DEEPEVAL_TRACING=1`, each completed **Start redaction task** writes `{session_workspace}/eval/run_<timestamp>/eval_summary.json` (pass/fail/score for **policy_strict**, **tool_correctness**, **task_completion**, plus deterministic **gold_geometry**, **ocr_gold**, **policy_extraction** when a gold case applies). With **`AGENT_EVAL_AUTO_GOLD=1`**, the UI matches upload + instructions to one case under **`AGENT_EVAL_GOLD_ROOT`** at task start (see [`gold/README.md`](gold/README.md)); no unique match skips gold-tied metrics (fail closed). Legacy: **`AGENT_EVAL_GOLD=<case_dir>`** with auto off scores every task against that case. Task completion uses your redaction instructions and needs judge API credentials when DeepEval is installed. Optional **`AGENT_EVAL_MIRROR_RUNS=1`** copies the folder to [`eval/runs/`](runs/).
 
@@ -419,15 +419,15 @@ GitHub Actions can reuse the same CLI later; default repo CI remains lightweight
 
 The **base** Gradio app ([`app.py`](../../app.py)) reuses this eval tree when `APP_EVAL_ENABLED=1` in [`config/app_config.env`](../../config/app_config.env) (or `config/docker_app_config.env` for Compose):
 
-- **Docker (`docker-compose_llama_agentic.yml`):** host [`agent-redact/eval/gold`](gold) and [`agent-redact/eval/outputs`](outputs) are mounted (gold read-only, outputs read-write for `eval_run_summary.csv`). Eval Python deps: set `INSTALL_APP_EVAL=1` and rebuild `redaction-app-llama`, or `APP_EVAL_ENABLED=True` / `APP_INSTALL_EVAL_DEPS=true` in `docker_app_config.env` for a one-time `pip install` at container start ([`entrypoint.sh`](../../entrypoint.sh)).
+- **Docker (`docker-compose_llama_agentic.yml`):** host [`app_evals/gold`](gold) and [`app_evals/outputs`](outputs) are mounted (gold read-only, outputs read-write for `eval_run_summary.csv`). Eval Python deps: set `INSTALL_APP_EVAL=1` and rebuild `redaction-app-llama`, or `APP_EVAL_ENABLED=True` / `APP_INSTALL_EVAL_DEPS=true` in `docker_app_config.env` for a one-time `pip install` at container start ([`entrypoint.sh`](../../entrypoint.sh)).
 
 - **Trigger:** **Extract text and redact document**, **Redact document**, and extract-text-only paths (via [`tools/app_eval_hook.py`](../../tools/app_eval_hook.py)).
 - **Match:** PDF + derived instructions from entity/deny/OCR settings ([`derive_app_eval_instructions.py`](derive_app_eval_instructions.py)); same [`gold_match.py`](gold_match.py) tiers as the agent (`APP_EVAL_AUTO_GOLD`, `APP_EVAL_GOLD`, `APP_EVAL_GOLD_ROOT`).
 - **Gates:** [`post_run_app_eval.py`](post_run_app_eval.py) → [`run_deterministic_gates`](run_agent_regression.py) (full redact) or OCR gold only (extract-text-only).
 - **Policy gate:** still [`verify_redaction_coverage`](../../tools/verify_redaction_coverage.py) via [`run_policy_gate.py`](run_policy_gate.py) and gold `must_redact.txt`.
 - **Metrics:** deterministic tiers + DeepEval **task_completion** by default when `APP_EVAL_ENABLED` is on (opt out with `APP_EVAL_DEEPEVAL_METRICS=0`); **tool_correctness** skipped. This does **not** require `AGENT_EVAL_DEEPEVAL_TRACING` (that flag is for the **agent** LangGraph/LangChain trace hooks only). Task completion uses a **synthetic** `actual_output` ([`app_task_completion_output.py`](app_task_completion_output.py): QA summary from gates/artifacts, no Gradio chat). By default **no uncovered-term text** is sent to the judge; set `APP_EVAL_TASK_COMPLETION_INCLUDE_TERM_SAMPLES=1` for length-only placeholders. **`overall_pass`** ignores `task_completion` unless `APP_EVAL_TASK_COMPLETION_AFFECTS_OVERALL=1` — treat policy gate / gold F1 as authoritative.
-- **CSV:** `run_source=main_app` in [`eval_run_summary.csv`](outputs/eval_run_summary.csv) when `APP_EVAL_RUN_SUMMARY_CSV` is not off (agentic Gradio uses `run_source=agent_gradio`). Docker: mount `agent-redact/eval/outputs` (see compose `x-redaction-app-volumes`) so rows land on the host.
-- **CLI:** `python cli_redact.py … --app-eval` or offline `python agent-redact/eval/run_app_eval.py --pdf … --settings-json …`.
+- **CSV:** `run_source=main_app` in [`eval_run_summary.csv`](outputs/eval_run_summary.csv) when `APP_EVAL_RUN_SUMMARY_CSV` is not off (agentic Gradio uses `run_source=agent_gradio`). Docker: mount `app_evals/outputs` (see compose `x-redaction-app-volumes`) so rows land on the host.
+- **CLI:** `python cli_redact.py … --app-eval` or offline `python app_evals/run_app_eval.py --pdf … --settings-json …`.
 
 See [`gold/README.md`](gold/README.md) (main app authoring).
 
@@ -437,30 +437,30 @@ One entrypoint runs **every blessed gold case** (directories with `ideal_review_
 
 ```bash
 # Audit local gold readiness (no LLM)
-python agent-redact/eval/run_benchmark_suite.py --audit-only
+python app_evals/run_benchmark_suite.py --audit-only
 
 # List cases that would run
-python agent-redact/eval/run_benchmark_suite.py --list-cases
+python app_evals/run_benchmark_suite.py --list-cases
 
 # Full suite (agent LangGraph turn + main-app CLI redact per case)
-python agent-redact/eval/run_benchmark_suite.py \
-  --gold-root agent-redact/eval/gold \
+python app_evals/run_benchmark_suite.py \
+  --gold-root app_evals/gold \
   --surfaces agent,main \
   --orchestrator langgraph
 
 # Compare OCR/PII stacks (CLI overrides on top of each case's app_eval_settings.json)
-python agent-redact/eval/run_benchmark_suite.py --surfaces main,harness --case show_ex_partnership \
+python app_evals/run_benchmark_suite.py --surfaces main,harness --case show_ex_partnership \
   --ocr-method "Local OCR model - PDFs without selectable text" \
   --chosen-local-ocr-model paddle \
   --pii-method Local
 
 # Bedrock LLM PII model ids live in APP_CONFIG_PATH — load per matrix row:
-python agent-redact/eval/run_benchmark_suite.py --surfaces main --case show_ex_partnership \
+python app_evals/run_benchmark_suite.py --surfaces main --case show_ex_partnership \
   --pii-method "LLM (AWS Bedrock)" \
   --app-config-path config/bench_bedrock_nova.env
 
 # One case, agent only
-python agent-redact/eval/run_benchmark_suite.py --case example_live --surfaces agent
+python app_evals/run_benchmark_suite.py --case example_live --surfaces agent
 ```
 
 | Leg | Requirement | CSV `run_source` |
@@ -472,12 +472,14 @@ python agent-redact/eval/run_benchmark_suite.py --case example_live --surfaces a
 AgentCore harness leg (not LangGraph):
 
 ```bash
-python agent-redact/eval/run_benchmark_suite.py \
+python app_evals/run_benchmark_suite.py \
   --surfaces harness \
   --case example_emails_to_professor_agentic
 ```
 
 Uses [`run_agentic_redaction`](../../tools/agentcore_harness.py) and the same [`HarnessEvalRecorder`](../../tools/harness_eval_support.py) / [`post_run_eval`](post_run_eval.py) gates as the Redact tab **Run agent redact** flow.
+
+**Judge endpoint flags:** `--llm-base-url` sets `AGENT_LLAMA_BASE_URL` (agent orchestrator LLM; also forces `DEEPEVAL_OPENAI_BASE_URL` when typed explicitly). `--deepeval-openai-base-url` sets only the DeepEval judge's `DEEPEVAL_OPENAI_BASE_URL`, and `--deepeval-openai-model` sets its `DEEPEVAL_OPENAI_MODEL_NAME`; when typed explicitly they **override every env source** — shell environment, `config/agent.env`, `config/app_config.env` — so a stale exported value (e.g. the in-network `llama-inference` alias unreachable from the host, or a model pinned in `app_config.env` that is no longer served, such as Qwen4-35B when running the 27b_38 profile) cannot send judge calls to the wrong host/model. `--deepeval-openai-base-url` is fail-fast validated with a TCP connect **and then polled until `/v1/models` answers HTTP 200** (up to 180s) — a bare TCP accept happens as soon as the container port is published, while the model may still be loading, which otherwise fails every judge call mid-run with `ConnectError('All connection attempts failed')`. On agentic runs a judge/agent model mismatch logs a note suggesting `--deepeval-openai-model`, and if `DEEPEVAL_OPENAI_BASE_URL` is unreachable from the host while `AGENT_LLAMA_BASE_URL` is reachable, the judge is auto-repointed at `AGENT_LLAMA_BASE_URL`.
 
 Set `AGENT_EVAL_RUN_SUMMARY_CSV=1`, `APP_EVAL_ENABLED=1`, and `APP_EVAL_RUN_SUMMARY_CSV=1` (the suite sets these by default). New CSV columns: `benchmark_suite_id`, `git_commit`.
 
@@ -485,7 +487,7 @@ Set `AGENT_EVAL_RUN_SUMMARY_CSV=1`, `APP_EVAL_ENABLED=1`, and `APP_EVAL_RUN_SUMM
 
 Gold readiness table: [`gold/BENCHMARK_GOLD_AUDIT.md`](gold/BENCHMARK_GOLD_AUDIT.md) (regenerate with `--audit-only`).
 
-**Docker main app:** mount host `agent-redact/eval/runs` (see `x-redaction-app-volumes` in compose) or the suite falls back to `eval/outputs/benchmark_runs/` / `OUTPUT_FOLDER/benchmark_runs/`. Optional: `BENCHMARK_RUNS_ROOT=/path`.
+**Docker main app:** mount host `app_evals/runs` (see `x-redaction-app-volumes` in compose) or the suite falls back to `eval/outputs/benchmark_runs/` / `OUTPUT_FOLDER/benchmark_runs/`. Optional: `BENCHMARK_RUNS_ROOT=/path`.
 
 ---
 
@@ -494,11 +496,11 @@ Gold readiness table: [`gold/BENCHMARK_GOLD_AUDIT.md`](gold/BENCHMARK_GOLD_AUDIT
 When the same tasks are run under several configurations (e.g. different `model_name` / `ocr_method`, hybrid OCR model `chosen_ocr_model`, or PII LLM `pii_llm_model`), [`compare_run_stats.py`](compare_run_stats.py) tests whether score differences in `eval_run_summary.csv` are statistically significant, per metric. Default `--config-cols` is `model_name,agent_orchestrator,ocr_method,chosen_local_ocr_model,chosen_ocr_model,pii_method,pii_llm_model` (orchestrator LLM + framework for agentic runs, OCR engine label + local engine id, hybrid/VLM OCR model, PII method, PII-detector LLM):
 
 ```bash
-python agent-redact/eval/compare_run_stats.py \
-  --csv agent-redact/eval/outputs/eval_run_summary.csv \
+python app_evals/compare_run_stats.py \
+  --csv app_evals/outputs/eval_run_summary.csv \
   --task-col document_name \
   --config-cols model_name,agent_orchestrator,ocr_method,chosen_local_ocr_model,chosen_ocr_model,pii_method,pii_llm_model \
-  --out agent-redact/eval/outputs/run_stats_comparison   # writes .csv + .json
+  --out app_evals/outputs/run_stats_comparison   # writes .csv + .json
 ```
 
 Design: rows are grouped by task (`document_name`) and config; repeated runs of the same (task, config) are aggregated first so each task is **one paired observation per config** (no pseudoreplication). Paired tests use complete task pairs only; rows with a truthy `<metric>_skipped` column are dropped per metric.
@@ -514,6 +516,15 @@ Design: rows are grouped by task (`document_name`) and config; repeated runs of 
 | multiple metrics / pairs | **Benjamini–Hochberg FDR** on primary p-values | `--fdr-scope metric` (default) or `all` |
 
 With small task counts (n < ~8) expect low power — read `mean_diff`, `ci_low/ci_high` and `q_value` together, not just significance. scipy is used when installed; exact stdlib fallbacks (sign / permutation / McNemar / chi-square tail) keep it working without. Use `--min-pairs` (default 3) to suppress underpowered comparisons.
+
+**Whole-run comparison:** [`compare_benchmark_runs.py`](compare_benchmark_runs.py) applies the same principles one level up, to `benchmark_run_summary.csv` (one row per suite x surface). Since each suite runs under exactly one configuration, runs are **unpaired** observations, so it uses an unpaired permutation test on the mean difference (exact enumeration of all C(n1+n2, n1) label assignments for small totals), Mann-Whitney U, bootstrap CI of the mean diff, and probability of superiority for continuous metrics; Fisher's exact test on pooled pass counts (reconstructed from the true ratio + `__n` columns) for binary metrics; Kruskal-Wallis / chi-square omnibus for k >= 3 configs; BH-FDR as before. The `min_p_possible` column reports the smallest two-sided p achievable at your sample sizes (2 / C(n1+n2, n1) — e.g. 2 vs 2 runs can never reach p < 1/3), so low-n "ns" results are interpretable. Use it for run-level metrics with no per-task counterpart (`task_duration_s`, `deepeval_judge_duration_s`, token counts); when runs share gold tasks, `compare_run_stats.py` (paired by task) has more power for the same scores. Default `--config-cols` is `surface,orchestrator,ocr_method,pii_method,pii_llm_model,chosen_local_ocr_model,chosen_ocr_model`; `--metrics all` auto-detects numeric columns:
+
+```bash
+python app_evals/compare_benchmark_runs.py \
+  --csv app_evals/outputs/benchmark_run_summary.csv \
+  --config-cols surface,orchestrator,chosen_local_ocr_model \
+  --out app_evals/outputs/benchmark_run_stats_comparison   # writes .csv + .json
+```
 
 ---
 
@@ -531,6 +542,7 @@ With small task counts (n < ~8) expect low power — read `mean_diff`, `ci_low/c
 | [`compare_ocr_words_csvs.py`](compare_ocr_words_csvs.py) | Gold vs run word OCR F1 CLI / library |
 | [`compare_policy_lists.py`](compare_policy_lists.py) | Gold vs observed must_redact / deny_list extraction F1 + guardrail |
 | [`compare_run_stats.py`](compare_run_stats.py) | Significance tests (permutation / Wilcoxon / sign / McNemar / Friedman / Cochran) comparing configs in `eval_run_summary.csv` |
+| [`compare_benchmark_runs.py`](compare_benchmark_runs.py) | Whole-run significance tests (unpaired permutation / Mann-Whitney / Fisher / Kruskal-Wallis + bootstrap + `min_p_possible`) comparing configs in `benchmark_run_summary.csv` |
 | [`run_policy_gate.py`](run_policy_gate.py) | Fixture-friendly coverage gate (+ `--dual`) |
 | [`run_agent_regression.py`](run_agent_regression.py) | Local live/offline harness → deterministic gates |
 | [`rescore_run.py`](rescore_run.py) | Re-score a prior run folder vs gold → `eval_summary.json` + CSV (+ DeepEval) |

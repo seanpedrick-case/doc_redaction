@@ -15,7 +15,7 @@ from deepeval.test_case import LLMTestCaseParams  # noqa: E402
 from deepeval.tracing import observe, update_current_trace  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[2]
-_EVAL = _REPO / "agent-redact" / "eval"
+_EVAL = _REPO / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 for path in (_REPO, _REPO / "agent-redact", _REPO / "agent-redact" / "shared"):

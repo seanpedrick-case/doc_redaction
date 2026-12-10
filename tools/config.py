@@ -912,9 +912,13 @@ INFERENCE_SERVER_PII_OPTION = get_or_create_env_var(
 LOCAL_TRANSFORMERS_LLM_PII_OPTION = get_or_create_env_var(
     "LOCAL_TRANSFORMERS_LLM_PII_OPTION", "Local transformers LLM"
 )
+GLINER_PII_OPTION = get_or_create_env_var("GLINER_PII_OPTION", "GLiNER (local)")
 
 SHOW_LOCAL_PII_DETECTION_OPTIONS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_LOCAL_PII_DETECTION_OPTIONS", "True")
+)
+SHOW_GLINER_PII_OPTIONS = convert_string_to_boolean(
+    get_or_create_env_var("SHOW_GLINER_PII_OPTIONS", "False")
 )
 SHOW_AWS_PII_DETECTION_OPTIONS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_AWS_PII_DETECTION_OPTIONS", "True")
@@ -929,6 +933,26 @@ SHOW_AWS_BEDROCK_LLM_MODELS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_AWS_BEDROCK_LLM_MODELS", "False")
 )
 
+# GLiNER zero-shot NER engine (requires the optional "gliner" package extra)
+GLINER_MODEL_NAME = get_or_create_env_var(
+    "GLINER_MODEL_NAME", "nvidia/gliner-PII"  # "urchade/gliner_multi-v2.1"
+)
+GLINER_DEVICE = get_or_create_env_var("GLINER_DEVICE", "cpu")
+GLINER_SCORE_THRESHOLD = float(get_or_create_env_var("GLINER_SCORE_THRESHOLD", "0.3"))
+GLINER_BATCH_SIZE = int(get_or_create_env_var("GLINER_BATCH_SIZE", "8"))
+# Page text is chunked before inference; GLiNER v2 models cap around 384 tokens per call
+GLINER_MAX_WORDS_PER_CHUNK = int(
+    get_or_create_env_var("GLINER_MAX_WORDS_PER_CHUNK", "250")
+)
+# Entities that are deterministic regex/rule-based in the Local (spaCy/Presidio) engine.
+# When the GLiNER method is selected, these are still run through the spaCy recognizers
+# rather than the NER model, because they are pattern rules, not learned NER tags.
+# CUSTOM/CUSTOM_FUZZY are word-list / fuzzy-match recognizers, so they are included.
+GLINER_DETERMINISTIC_ENTITIES = get_or_create_env_var(
+    "GLINER_DETERMINISTIC_ENTITIES",
+    "['TITLES', 'STREETNAME', 'UKPOSTCODE', 'CUSTOM', 'CUSTOM_FUZZY']",
+)
+
 
 if (
     not SHOW_LOCAL_PII_DETECTION_OPTIONS
@@ -937,6 +961,7 @@ if (
     and not SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS
     and not SHOW_INFERENCE_SERVER_PII_OPTIONS
     and not SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS
+    and not SHOW_GLINER_PII_OPTIONS
 ):
     SHOW_LOCAL_PII_DETECTION_OPTIONS = True
 
@@ -945,6 +970,9 @@ aws_pii_model_options = list()
 
 if SHOW_LOCAL_PII_DETECTION_OPTIONS:
     local_pii_model_options.append(LOCAL_PII_OPTION)
+
+if SHOW_GLINER_PII_OPTIONS:
+    local_pii_model_options.append(GLINER_PII_OPTION)
 
 if SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS:
     local_pii_model_options.append(LOCAL_TRANSFORMERS_LLM_PII_OPTION)
@@ -2303,6 +2331,27 @@ FULL_ENTITY_LIST = get_or_create_env_var(
     "['TITLES', 'PERSON', 'PHONE_NUMBER', 'EMAIL_ADDRESS', 'STREETNAME', 'UKPOSTCODE', 'CREDIT_CARD', 'CRYPTO', 'DATE_TIME', 'IBAN_CODE', 'IP_ADDRESS', 'NRP', 'LOCATION', 'MEDICAL_LICENSE', 'URL', 'UK_NHS', 'CUSTOM', 'CUSTOM_FUZZY']",
 )
 
+# Entity list for the GLiNER PII method, based on the AWS Comprehend entity list
+# (more literally descriptive names) plus the deterministic regex/rule entities
+# that are routed to spaCy anyway (GLINER_DETERMINISTIC_ENTITIES).
+FULL_GLINER_ENTITY_LIST = get_or_create_env_var(
+    "FULL_GLINER_ENTITY_LIST",
+    "['BANK_ACCOUNT_NUMBER','BANK_ROUTING','CREDIT_DEBIT_NUMBER','CREDIT_DEBIT_CVV','CREDIT_DEBIT_EXPIRY','PIN','EMAIL','ADDRESS','NAME','PHONE','SSN','DATE_TIME','PASSPORT_NUMBER','DRIVER_ID','URL','AGE','USERNAME','PASSWORD','AWS_ACCESS_KEY','AWS_SECRET_KEY','IP_ADDRESS','MAC_ADDRESS','LICENSE_PLATE','VEHICLE_IDENTIFICATION_NUMBER','UK_NATIONAL_INSURANCE_NUMBER','INTERNATIONAL_BANK_ACCOUNT_NUMBER','SWIFT_CODE','UK_NATIONAL_HEALTH_SERVICE_NUMBER','TITLES','STREETNAME','UKPOSTCODE','CUSTOM','CUSTOM_FUZZY']",
+)
+
+CHOSEN_GLINER_ENTITIES = get_or_create_env_var(
+    "CHOSEN_GLINER_ENTITIES",
+    "['EMAIL','ADDRESS','NAME','PHONE', 'PASSPORT_NUMBER', 'UK_NATIONAL_INSURANCE_NUMBER', 'UK_NATIONAL_HEALTH_SERVICE_NUMBER', 'CUSTOM']",
+)
+
+# Mapping from entity names (Comprehend-style names, plus Presidio-style aliases from
+# FULL_ENTITY_LIST) to natural-language labels used by the GLiNER zero-shot NER engine.
+# JSON object of entity name -> list of labels.
+GLINER_LABEL_MAP = get_or_create_env_var(
+    "GLINER_LABEL_MAP",
+    '{"NAME": ["person name"], "EMAIL": ["email address"], "PHONE": ["phone number"], "ADDRESS": ["street address", "address"], "DATE_TIME": ["date", "date of birth"], "SSN": ["social security number"], "PASSPORT_NUMBER": ["passport number"], "DRIVER_ID": ["driver license number"], "URL": ["url"], "AGE": ["age"], "USERNAME": ["username"], "PASSWORD": ["password"], "IP_ADDRESS": ["ip address"], "MAC_ADDRESS": ["mac address"], "BANK_ACCOUNT_NUMBER": ["bank account number"], "INTERNATIONAL_BANK_ACCOUNT_NUMBER": ["iban"], "SWIFT_CODE": ["swift code"], "BANK_ROUTING": ["bank routing number"], "CREDIT_DEBIT_NUMBER": ["credit card number"], "CREDIT_DEBIT_CVV": ["credit card cvv"], "CREDIT_DEBIT_EXPIRY": ["credit card expiry date"], "PIN": ["pin code"], "LICENSE_PLATE": ["license plate"], "VEHICLE_IDENTIFICATION_NUMBER": ["vehicle identification number"], "AWS_ACCESS_KEY": ["aws access key"], "AWS_SECRET_KEY": ["aws secret key"], "UK_NATIONAL_INSURANCE_NUMBER": ["national insurance number"], "UK_NATIONAL_HEALTH_SERVICE_NUMBER": ["nhs number"], "TITLES": ["title", "honorific"], "STREETNAME": ["street address"], "UKPOSTCODE": ["uk postcode"], "CUSTOM": ["custom entity"], "CUSTOM_FUZZY": ["custom entity"], "PERSON": ["person name"], "EMAIL_ADDRESS": ["email address"], "PHONE_NUMBER": ["phone number"], "CREDIT_CARD": ["credit card number"], "CRYPTO": ["cryptocurrency wallet address"], "IBAN_CODE": ["iban"], "NRP": ["national insurance number"], "LOCATION": ["location", "city", "country"], "MEDICAL_LICENSE": ["medical license number"], "UK_NHS": ["nhs number"]}',
+)
+
 
 CUSTOM_ENTITIES = get_or_create_env_var(
     "CUSTOM_ENTITIES",
@@ -2545,7 +2594,7 @@ AGENT_REDACTION_ACCORDION_OPEN = convert_string_to_boolean(
     get_or_create_env_var("AGENT_REDACTION_ACCORDION_OPEN", "True")
 )  # Agentcore instructions accordion open by default
 
-# Main Gradio app gold eval (reuse agent-redact/eval gold cases + CSV).
+# Main Gradio app gold eval (reuse app_evals gold cases + CSV).
 APP_EVAL_ENABLED = convert_string_to_boolean(
     get_or_create_env_var("APP_EVAL_ENABLED", "False")
 )
@@ -3346,6 +3395,12 @@ if CHOSEN_REDACT_ENTITIES:
     CHOSEN_REDACT_ENTITIES = _get_env_list(CHOSEN_REDACT_ENTITIES)
 if FULL_ENTITY_LIST:
     FULL_ENTITY_LIST = _get_env_list(FULL_ENTITY_LIST)
+if GLINER_DETERMINISTIC_ENTITIES:
+    GLINER_DETERMINISTIC_ENTITIES = _get_env_list(GLINER_DETERMINISTIC_ENTITIES)
+if FULL_GLINER_ENTITY_LIST:
+    FULL_GLINER_ENTITY_LIST = _get_env_list(FULL_GLINER_ENTITY_LIST)
+if CHOSEN_GLINER_ENTITIES:
+    CHOSEN_GLINER_ENTITIES = _get_env_list(CHOSEN_GLINER_ENTITIES)
 
 SHOW_CUSTOM_VLM_ENTITIES = convert_string_to_boolean(
     get_or_create_env_var("SHOW_CUSTOM_VLM_ENTITIES", "False")

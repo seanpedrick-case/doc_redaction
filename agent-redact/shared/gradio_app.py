@@ -120,7 +120,7 @@ mirror_hf_token_from_env()
 configure_aws_credentials()
 
 try:
-    from eval.arize_monitoring import setup_arize_ax_tracing
+    from app_evals.arize_monitoring import setup_arize_ax_tracing
 
     setup_arize_ax_tracing(instrument_langchain=normalize_orchestrator() == "langgraph")
 except ImportError:
@@ -521,7 +521,7 @@ def _schedule_post_pi_task(
             pass
         if post_run_eval:
             try:
-                _eval_dir = _AGENT_REDACT / "eval"
+                _eval_dir = _REPO_ROOT / "app_evals"
                 if str(_eval_dir) not in sys.path:
                     sys.path.insert(0, str(_eval_dir))
                 from post_run_eval import write_session_post_run_eval
@@ -2485,7 +2485,7 @@ def _run_pi_chat(
             active_eval_task = None
     if active_eval_task and done_event_received:
         try:
-            from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+            from app_evals.arize_monitoring import agent_eval_deepeval_tracing_enabled
 
             if agent_eval_deepeval_tracing_enabled():
                 assistant_output = ""

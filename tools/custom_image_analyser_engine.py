@@ -40,6 +40,9 @@ from tools.config import (
     DEFAULT_NEW_BATCH_CHAR_COUNT,
     DEFAULT_NEW_BATCH_WORD_COUNT,
     FULL_COMPREHEND_ENTITY_LIST,
+    FULL_ENTITY_LIST,
+    FULL_GLINER_ENTITY_LIST,
+    GLINER_PII_OPTION,
     HYBRID_OCR_CONFIDENCE_THRESHOLD,
     HYBRID_OCR_MAX_NEW_TOKENS,
     HYBRID_OCR_MAX_WORDS,
@@ -9799,16 +9802,26 @@ class CustomImageAnalyzerEngine:
         # Determine language for downstream services
         aws_language = language or getattr(self, "language", None) or "en"
 
-        valid_language_entities = nlp_analyser.registry.get_supported_entities(
-            languages=[language]
-        )
+        if pii_identification_method == GLINER_PII_OPTION:
+            # GLiNER is zero-shot over natural-language labels: every GLiNER entity
+            # (Comprehend-based list plus Presidio aliases) is supported regardless
+            # of language, no spaCy/Presidio analyser needed
+            valid_language_entities = list(
+                dict.fromkeys(
+                    list(FULL_GLINER_ENTITY_LIST or []) + list(FULL_ENTITY_LIST or [])
+                )
+            )
+        else:
+            valid_language_entities = nlp_analyser.registry.get_supported_entities(
+                languages=[language]
+            )
         if "CUSTOM" not in valid_language_entities:
             valid_language_entities.append("CUSTOM")
         if "CUSTOM_FUZZY" not in valid_language_entities:
             valid_language_entities.append("CUSTOM_FUZZY")
 
-        # Process using either Local or AWS Comprehend
-        if pii_identification_method == LOCAL_PII_OPTION:
+        # Process using either Local, GLiNER, or AWS Comprehend
+        if pii_identification_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION):
             language_supported_entities = filter_entities_for_language(
                 custom_entities, valid_language_entities, language
             )
@@ -9821,40 +9834,109 @@ class CustomImageAnalyzerEngine:
                 print(out_message)
                 raise Warning(out_message)
 
-            # Filter out LLM-specific parameters that Presidio AnalyzerEngine doesn't accept
-            # Also exclude allow_list since we pass it explicitly
-            presidio_kwargs = {
-                k: v
-                for k, v in text_analyzer_kwargs.items()
-                if k
-                not in [
-                    "inference_method",
-                    "model_choice",
-                    "api_url",
-                    "local_model",
-                    "tokenizer",
-                    "assistant_model",
-                    "client",
-                    "client_config",
-                    "temperature",
-                    "max_tokens",
-                    "custom_instructions",
-                    "allow_list",
-                ]
-            }
+            if pii_identification_method == GLINER_PII_OPTION:
+                from tools.gliner_engine import (
+                    analyze_text_gliner,
+                    split_entities_for_gliner,
+                )
 
-            analyzer_result = nlp_analyser.analyze(
-                text=page_text,
-                language=language,
-                allow_list=allow_list,
-                **presidio_kwargs,
-            )
-            all_text_line_results = map_back_entity_results(
-                analyzer_result,
-                page_text_mapping,
-                all_text_line_results,
-                allow_list=allow_list,
-            )
+                # Regex/rule-based entities (GLINER_DETERMINISTIC_ENTITIES, incl. CUSTOM/
+                # CUSTOM_FUZZY word-list searches) go through the deterministic
+                # spaCy/Presidio recognizers, not the NER model
+                gliner_entities, deterministic_entities = split_entities_for_gliner(
+                    language_supported_entities
+                )
+
+                if deterministic_entities:
+                    if nlp_analyser is not None:
+                        det_presidio_kwargs = {
+                            k: v
+                            for k, v in text_analyzer_kwargs.items()
+                            if k
+                            not in [
+                                "inference_method",
+                                "model_choice",
+                                "api_url",
+                                "local_model",
+                                "tokenizer",
+                                "assistant_model",
+                                "client",
+                                "client_config",
+                                "temperature",
+                                "max_tokens",
+                                "custom_instructions",
+                                "allow_list",
+                            ]
+                        }
+                        det_presidio_kwargs["entities"] = deterministic_entities
+                        det_result = nlp_analyser.analyze(
+                            text=page_text,
+                            language=language,
+                            allow_list=allow_list,
+                            **det_presidio_kwargs,
+                        )
+                        all_text_line_results = map_back_entity_results(
+                            det_result,
+                            page_text_mapping,
+                            all_text_line_results,
+                            allow_list=allow_list,
+                        )
+                    else:
+                        print(
+                            "GLiNER method: no spaCy analyser available; running "
+                            f"deterministic entities through GLiNER labels instead: {deterministic_entities}"
+                        )
+                        gliner_entities = gliner_entities + deterministic_entities
+
+                if gliner_entities:
+                    analyzer_result = analyze_text_gliner(
+                        text=page_text,
+                        entities=gliner_entities,
+                        score_threshold=text_analyzer_kwargs.get("score_threshold")
+                        or None,
+                        language=language,
+                    )
+                    all_text_line_results = map_back_entity_results(
+                        analyzer_result,
+                        page_text_mapping,
+                        all_text_line_results,
+                        allow_list=allow_list,
+                    )
+            else:
+                # Filter out LLM-specific parameters that Presidio AnalyzerEngine doesn't accept
+                # Also exclude allow_list since we pass it explicitly
+                presidio_kwargs = {
+                    k: v
+                    for k, v in text_analyzer_kwargs.items()
+                    if k
+                    not in [
+                        "inference_method",
+                        "model_choice",
+                        "api_url",
+                        "local_model",
+                        "tokenizer",
+                        "assistant_model",
+                        "client",
+                        "client_config",
+                        "temperature",
+                        "max_tokens",
+                        "custom_instructions",
+                        "allow_list",
+                    ]
+                }
+
+                analyzer_result = nlp_analyser.analyze(
+                    text=page_text,
+                    language=language,
+                    allow_list=allow_list,
+                    **presidio_kwargs,
+                )
+                all_text_line_results = map_back_entity_results(
+                    analyzer_result,
+                    page_text_mapping,
+                    all_text_line_results,
+                    allow_list=allow_list,
+                )
 
         elif pii_identification_method == AWS_PII_OPTION:
             # Run local detection for any custom entities (including CUSTOM/CUSTOM_FUZZY)
@@ -11763,17 +11845,27 @@ def run_page_text_redaction(
     # Determine language for downstream services
     aws_language = language or "en"
 
-    valid_language_entities = nlp_analyser.registry.get_supported_entities(
-        languages=[language]
-    )
+    if pii_identification_method == GLINER_PII_OPTION:
+        # GLiNER is zero-shot over natural-language labels: every GLiNER entity
+        # (Comprehend-based list plus Presidio aliases) is supported regardless
+        # of language, and no spaCy/Presidio analyser is needed
+        valid_language_entities = list(
+            dict.fromkeys(
+                list(FULL_GLINER_ENTITY_LIST or []) + list(FULL_ENTITY_LIST or [])
+            )
+        )
+    else:
+        valid_language_entities = nlp_analyser.registry.get_supported_entities(
+            languages=[language]
+        )
     if "CUSTOM" not in valid_language_entities:
         valid_language_entities.append("CUSTOM")
     if "CUSTOM_FUZZY" not in valid_language_entities:
         valid_language_entities.append("CUSTOM_FUZZY")
 
     # Process based on identification method
-    if pii_identification_method == LOCAL_PII_OPTION:
-        if not nlp_analyser:
+    if pii_identification_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION):
+        if pii_identification_method == LOCAL_PII_OPTION and not nlp_analyser:
             raise ValueError("nlp_analyser is required for Local identification method")
 
         language_supported_entities = filter_entities_for_language(
@@ -11797,43 +11889,113 @@ def run_page_text_redaction(
             raise Warning(out_message)
 
         if language_supported_entities:
-            # Filter out LLM-specific parameters that Presidio AnalyzerEngine doesn't accept
-            # Also exclude allow_list since we pass it explicitly
-            presidio_kwargs = {
-                k: v
-                for k, v in text_analyzer_kwargs.items()
-                if k
-                not in [
-                    "inference_method",
-                    "model_choice",
-                    "api_url",
-                    "local_model",
-                    "tokenizer",
-                    "assistant_model",
-                    "client",
-                    "client_config",
-                    "temperature",
-                    "max_tokens",
-                    "custom_instructions",
-                    "allow_list",
-                ]
-            }
+            if pii_identification_method == GLINER_PII_OPTION:
+                from tools.gliner_engine import (
+                    analyze_text_gliner,
+                    split_entities_for_gliner,
+                )
 
-            page_analyser_result = nlp_analyser.analyze(
-                text=page_text,
-                language=language,
-                score_threshold=score_threshold,
-                return_decision_process=True,
-                allow_list=allow_list,
-                **presidio_kwargs,
-            )
+                # Regex/rule-based entities (GLINER_DETERMINISTIC_ENTITIES, incl. CUSTOM/
+                # CUSTOM_FUZZY word-list searches) go through the deterministic
+                # spaCy/Presidio recognizers, not the NER model
+                gliner_entities, deterministic_entities = split_entities_for_gliner(
+                    language_supported_entities
+                )
 
-            all_text_line_results = map_back_entity_results(
-                page_analyser_result,
-                page_text_mapping,
-                all_text_line_results,
-                allow_list=allow_list,
-            )
+                if deterministic_entities:
+                    if nlp_analyser is not None:
+                        det_presidio_kwargs = {
+                            k: v
+                            for k, v in text_analyzer_kwargs.items()
+                            if k
+                            not in [
+                                "inference_method",
+                                "model_choice",
+                                "api_url",
+                                "local_model",
+                                "tokenizer",
+                                "assistant_model",
+                                "client",
+                                "client_config",
+                                "temperature",
+                                "max_tokens",
+                                "custom_instructions",
+                                "allow_list",
+                            ]
+                        }
+                        det_presidio_kwargs["entities"] = deterministic_entities
+                        det_result = nlp_analyser.analyze(
+                            text=page_text,
+                            language=language,
+                            score_threshold=score_threshold,
+                            return_decision_process=True,
+                            allow_list=allow_list,
+                            **det_presidio_kwargs,
+                        )
+                        all_text_line_results = map_back_entity_results(
+                            det_result,
+                            page_text_mapping,
+                            all_text_line_results,
+                            allow_list=allow_list,
+                        )
+                    else:
+                        print(
+                            "GLiNER method: no spaCy analyser available; running "
+                            f"deterministic entities through GLiNER labels instead: {deterministic_entities}"
+                        )
+                        gliner_entities = gliner_entities + deterministic_entities
+
+                if gliner_entities:
+                    page_analyser_result = analyze_text_gliner(
+                        text=page_text,
+                        entities=gliner_entities,
+                        score_threshold=score_threshold or None,
+                        language=language,
+                    )
+                    all_text_line_results = map_back_entity_results(
+                        page_analyser_result,
+                        page_text_mapping,
+                        all_text_line_results,
+                        allow_list=allow_list,
+                    )
+            else:
+                # Filter out LLM-specific parameters that Presidio AnalyzerEngine doesn't accept
+                # Also exclude allow_list since we pass it explicitly
+                presidio_kwargs = {
+                    k: v
+                    for k, v in text_analyzer_kwargs.items()
+                    if k
+                    not in [
+                        "inference_method",
+                        "model_choice",
+                        "api_url",
+                        "local_model",
+                        "tokenizer",
+                        "assistant_model",
+                        "client",
+                        "client_config",
+                        "temperature",
+                        "max_tokens",
+                        "custom_instructions",
+                        "allow_list",
+                    ]
+                }
+
+                page_analyser_result = nlp_analyser.analyze(
+                    text=page_text,
+                    language=language,
+                    score_threshold=score_threshold,
+                    return_decision_process=True,
+                    allow_list=allow_list,
+                    **presidio_kwargs,
+                )
+
+                all_text_line_results = map_back_entity_results(
+                    page_analyser_result,
+                    page_text_mapping,
+                    all_text_line_results,
+                    allow_list=allow_list,
+                )
 
     elif pii_identification_method == AWS_PII_OPTION:
         # Run local detection for any custom entities (including CUSTOM/CUSTOM_FUZZY)

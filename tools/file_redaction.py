@@ -62,6 +62,8 @@ from tools.config import (
     EFFICIENT_OCR_MIN_IMAGE_COVERAGE_FRACTION,
     EFFICIENT_OCR_MIN_WORDS,
     GEMINI_VLM_TEXT_EXTRACT_OPTION,
+    GLINER_DETERMINISTIC_ENTITIES,
+    GLINER_PII_OPTION,
     HYBRID_TEXTRACT_BEDROCK_VLM,
     HYBRID_TEXTRACT_BEDROCK_VLM_CONFIDENCE_THRESHOLD,
     HYBRID_TEXTRACT_BEDROCK_VLM_PADDING,
@@ -6203,21 +6205,46 @@ def redact_image_pdf(
     form_key_value_results_list_df = pd.DataFrame()
     textract_json_file_path = ""
     textract_client_not_found = False
-    # Try updating the supported languages for the spacy analyser
-    try:
-        nlp_analyser = create_nlp_analyser(language, existing_nlp_analyser=nlp_analyser)
-        # Check list of nlp_analyser recognisers and languages
-        if language != "en":
-            gr.Info(
-                f"Language: {language} only supports the following entity detection: {str(nlp_analyser.registry.get_supported_entities(languages=[language]))}"
-            )
+    # In GLiNER mode the spaCy/Presidio analyser is only needed for the
+    # deterministic regex/rule entities (GLINER_DETERMINISTIC_ENTITIES)
+    _gliner_deterministic_selected = (
+        pii_identification_method == GLINER_PII_OPTION
+        and any(
+            str(e) in GLINER_DETERMINISTIC_ENTITIES
+            for e in (chosen_redact_entities or [])
+        )
+    )
+    if pii_identification_method == GLINER_PII_OPTION:
+        from tools.gliner_engine import set_gliner_custom_terms
 
-    except Exception as e:
-        print(f"Error creating nlp_analyser for {language}: {e}")
-        raise Exception(f"Error creating nlp_analyser for {language}: {e}")
+        if not _gliner_deterministic_selected:
+            # Pure GLiNER fallback: register deny-list terms as extra GLiNER labels
+            # (when the spaCy analyser is created, CUSTOM/CUSTOM_FUZZY handle them)
+            set_gliner_custom_terms(in_deny_list)
+            nlp_analyser = None
+        else:
+            set_gliner_custom_terms([])
+
+    if pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected:
+        # Try updating the supported languages for the spacy analyser
+        try:
+            nlp_analyser = create_nlp_analyser(
+                language, existing_nlp_analyser=nlp_analyser
+            )
+            # Check list of nlp_analyser recognisers and languages
+            if language != "en":
+                gr.Info(
+                    f"Language: {language} only supports the following entity detection: {str(nlp_analyser.registry.get_supported_entities(languages=[language]))}"
+                )
+
+        except Exception as e:
+            print(f"Error creating nlp_analyser for {language}: {e}")
+            raise Exception(f"Error creating nlp_analyser for {language}: {e}")
 
     # Update custom word list analyser object with any new words that have been added to the custom deny list
-    if in_deny_list:
+    if in_deny_list and (
+        pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected
+    ):
         nlp_analyser.registry.remove_recognizer("CUSTOM")
         new_custom_recogniser = custom_word_list_recogniser(in_deny_list)
         nlp_analyser.registry.add_recognizer(new_custom_recogniser)
@@ -9122,7 +9149,8 @@ def redact_image_pdf(
         )
     )
     _use_parallel_image_pii = (
-        pii_identification_method in (LOCAL_PII_OPTION, AWS_PII_OPTION)
+        pii_identification_method
+        in (LOCAL_PII_OPTION, AWS_PII_OPTION, GLINER_PII_OPTION)
         and pii_identification_method
         not in (INFERENCE_SERVER_PII_OPTION, LOCAL_TRANSFORMERS_LLM_PII_OPTION)
         and (chosen_redact_entities or chosen_redact_comprehend_entities)
@@ -11414,21 +11442,46 @@ def redact_text_pdf(
         out_message = "Connection to AWS Comprehend service not found."
         raise Exception(out_message)
 
-    # Try updating the supported languages for the spacy analyser
-    try:
-        nlp_analyser = create_nlp_analyser(language, existing_nlp_analyser=nlp_analyser)
-        # Check list of nlp_analyser recognisers and languages
-        if language != "en":
-            gr.Info(
-                f"Language: {language} only supports the following entity detection: {str(nlp_analyser.registry.get_supported_entities(languages=[language]))}"
-            )
+    # In GLiNER mode the spaCy/Presidio analyser is only needed for the
+    # deterministic regex/rule entities (GLINER_DETERMINISTIC_ENTITIES)
+    _gliner_deterministic_selected = (
+        pii_identification_method == GLINER_PII_OPTION
+        and any(
+            str(e) in GLINER_DETERMINISTIC_ENTITIES
+            for e in (chosen_redact_entities or [])
+        )
+    )
+    if pii_identification_method == GLINER_PII_OPTION:
+        from tools.gliner_engine import set_gliner_custom_terms
 
-    except Exception as e:
-        print(f"Error creating nlp_analyser for {language}: {e}")
-        raise Exception(f"Error creating nlp_analyser for {language}: {e}")
+        if not _gliner_deterministic_selected:
+            # Pure GLiNER fallback: register deny-list terms as extra GLiNER labels
+            # (when the spaCy analyser is created, CUSTOM/CUSTOM_FUZZY handle them)
+            set_gliner_custom_terms(in_deny_list)
+            nlp_analyser = None
+        else:
+            set_gliner_custom_terms([])
+
+    if pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected:
+        # Try updating the supported languages for the spacy analyser
+        try:
+            nlp_analyser = create_nlp_analyser(
+                language, existing_nlp_analyser=nlp_analyser
+            )
+            # Check list of nlp_analyser recognisers and languages
+            if language != "en":
+                gr.Info(
+                    f"Language: {language} only supports the following entity detection: {str(nlp_analyser.registry.get_supported_entities(languages=[language]))}"
+                )
+
+        except Exception as e:
+            print(f"Error creating nlp_analyser for {language}: {e}")
+            raise Exception(f"Error creating nlp_analyser for {language}: {e}")
 
     # Update custom word list analyser object with any new words that have been added to the custom deny list
-    if in_deny_list:
+    if in_deny_list and (
+        pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected
+    ):
         nlp_analyser.registry.remove_recognizer("CUSTOM")
         new_custom_recogniser = custom_word_list_recogniser(in_deny_list)
         nlp_analyser.registry.add_recognizer(new_custom_recogniser)
@@ -11510,7 +11563,8 @@ def redact_text_pdf(
     # IMPORTANT: never parallelize PII when using inference-server or local-transformers LLM backends.
     pii_results_by_page = {}
     if (
-        pii_identification_method in (LOCAL_PII_OPTION, AWS_PII_OPTION)
+        pii_identification_method
+        in (LOCAL_PII_OPTION, AWS_PII_OPTION, GLINER_PII_OPTION)
         and pii_identification_method
         not in (INFERENCE_SERVER_PII_OPTION, LOCAL_TRANSFORMERS_LLM_PII_OPTION)
         and not text_extraction_only

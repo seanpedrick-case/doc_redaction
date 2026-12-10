@@ -5,7 +5,7 @@ agent-redact/shared
 agent-redact/pi
 agent-redact/agentcore
 agent-redact/redaction_langgraph
-agent-redact/eval
+app_evals
 agent-redact/pi-agent/entrypoint.sh
 agent-redact/pi-agent/entrypoint-ecs.sh
 skills

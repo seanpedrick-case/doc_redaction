@@ -134,7 +134,7 @@ COPY agent-redact/pi agent-redact/pi
 # (PYTHONPATH already includes agent-redact/agentcore).
 COPY agent-redact/agentcore agent-redact/agentcore
 COPY agent-redact/redaction_langgraph agent-redact/redaction_langgraph
-COPY agent-redact/eval agent-redact/eval
+COPY app_evals app_evals
 COPY skills skills
 COPY tools tools
 # Committed template only (see sync-manifest.txt); runtime secrets come from S3/env on ECS.

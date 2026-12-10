@@ -13,6 +13,10 @@ _AGENT_REDACT_ROOT = Path(__file__).resolve().parents[1]
 if str(_AGENT_REDACT_ROOT) not in sys.path:
     sys.path.insert(0, str(_AGENT_REDACT_ROOT))
 
+_REPO_ROOT = _AGENT_REDACT_ROOT.parent
+if (_REPO_ROOT / "app_evals").is_dir() and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 _SHARED_DIR = _AGENT_REDACT_ROOT / "shared"
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
@@ -307,12 +311,11 @@ class LangGraphAgentRuntime(AgentRuntime):
             if self._graph is None:
                 raise AgentRuntimeError("LangGraph agent is not initialized.")
 
-            from eval.arize_monitoring import (
+            from app_evals.arize_monitoring import (
                 agent_turn_span,
                 arize_session_context,
                 langgraph_trace_config,
             )
-
             from redaction_langgraph.graph import graph_recursion_limit
 
             with arize_session_context(self._session_hash):

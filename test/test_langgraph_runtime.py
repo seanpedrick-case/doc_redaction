@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from pi_test_support import ensure_agent_redact_paths
@@ -131,7 +132,7 @@ def test_incomplete_after_review_csv_write_without_apply():
 
 
 def test_langgraph_trace_config_includes_session_metadata():
-    from eval.arize_monitoring import arize_session_id, langgraph_trace_config
+    from app_evals.arize_monitoring import arize_session_id, langgraph_trace_config
 
     assert arize_session_id(None) is None
     assert arize_session_id("  ") is None
@@ -253,3 +254,24 @@ def test_is_tool_call_json_parse_error_negative():
     assert (
         is_tool_call_json_parse_error(RuntimeError("context_length_exceeded")) is False
     )
+
+
+def test_tool_call_json_retry_prompt_bans_absolute_paths():
+    from redaction_langgraph.workflow_continue import build_tool_call_json_retry_prompt
+
+    prompt = build_tool_call_json_retry_prompt()
+    assert r"C:\Users" in prompt or "backslash" in prompt.lower()
+    assert "forward slashes" in prompt
+
+
+def test_system_prompt_bans_absolute_windows_paths():
+    # Read the source directly: importing graph.py needs langchain_core, which
+    # the lightweight CI env does not install.
+    graph_py = (
+        Path(__file__).resolve().parents[1]
+        / "agent-redact"
+        / "redaction_langgraph"
+        / "graph.py"
+    )
+    src = graph_py.read_text(encoding="utf-8")
+    assert "never absolute host paths" in src

@@ -25,6 +25,17 @@ from typing import Any, Literal
 # unset knob never becomes a code-default "override" of the per-case gold settings.
 _PRISTINE_ENV = dict(os.environ)
 
+# Env keys written by this module's own CLI-flag application in main() (after the
+# _PRISTINE_ENV snapshot). config/agent.env must NOT clobber these — an explicitly
+# typed flag outranks every env file.
+_FLAG_SET_ENV_KEYS: set[str] = set()
+
+
+def _flag_set(key: str) -> None:
+    """Record an env key written by a CLI flag application (post-snapshot)."""
+    _FLAG_SET_ENV_KEYS.add(key)
+
+
 SurfaceChoice = Literal["agent", "main", "harness"]
 
 _EVAL = Path(__file__).resolve().parent
@@ -63,7 +74,7 @@ def _repo_root() -> Path:
 
 def _app_config_env_file() -> Path:
     raw = (_PRISTINE_ENV.get("APP_CONFIG_PATH") or "").strip()
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[1]
     if raw:
         candidate = Path(raw).expanduser()
         return candidate if candidate.is_absolute() else (repo / candidate)
@@ -72,7 +83,7 @@ def _app_config_env_file() -> Path:
 
 def _agent_config_env_file() -> Path:
     """Agent config file (config/agent.env, legacy pi_agent.env)."""
-    config_dir = Path(__file__).resolve().parents[2] / "config"
+    config_dir = Path(__file__).resolve().parents[1] / "config"
     for name in ("agent.env", "pi_agent.env"):
         candidate = config_dir / name
         if candidate.is_file():
@@ -109,6 +120,15 @@ def _env_file_values(*, include_agent_env: bool = True) -> dict[str, str]:
     return values
 
 
+def _env_first(*names: str) -> str:
+    """First non-empty live env value among ``names`` (new names before legacy)."""
+    for name in names:
+        raw = (os.environ.get(name) or "").strip()
+        if raw:
+            return raw
+    return ""
+
+
 def _env_default(*names: str, include_agent_env: bool = True) -> str | None:
     """
     Fallback value for a CLI flag: the first non-empty of ``names`` found in the
@@ -139,6 +159,7 @@ def _apply_gradio_url_env(url: str | None) -> None:
     value = (url or "").strip().rstrip("/")
     if value:
         os.environ["DOC_REDACTION_GRADIO_URL"] = value
+        _flag_set("DOC_REDACTION_GRADIO_URL")
 
 
 def _apply_llm_base_url_env(
@@ -148,9 +169,9 @@ def _apply_llm_base_url_env(
     Point the OpenAI-compatible agent orchestrator LLM (Pi ``llama-cpp`` provider,
     LangGraph ``ChatOpenAI``, DeepEval judge) at a given inference-server URL by
     setting ``AGENT_LLAMA_BASE_URL`` (``/v1`` is appended by the consumers when
-    missing). ``OPENAI_BASE_URL`` is set too unless already configured — or is
+    missing). ``DEEPEVAL_OPENAI_BASE_URL`` is set too unless already configured — or is
     forced when the flag was given explicitly on the command line
-    (*force_openai_base_url*), so a stale ``OPENAI_BASE_URL`` from the shell/config
+    (*force_openai_base_url*), so a stale ``DEEPEVAL_OPENAI_BASE_URL`` from the shell/config
     (e.g. an in-network ``llama-inference`` alias) cannot send the DeepEval judge
     to an unreachable host. This runs in ``main()`` before ``run_regression``
     imports the agent stack; if ``pi_agent_config`` was already imported (it
@@ -161,10 +182,12 @@ def _apply_llm_base_url_env(
     if not value:
         return
     os.environ["AGENT_LLAMA_BASE_URL"] = value
+    _flag_set("AGENT_LLAMA_BASE_URL")
     if force_openai_base_url:
-        os.environ["OPENAI_BASE_URL"] = value
+        os.environ["DEEPEVAL_OPENAI_BASE_URL"] = value
+        _flag_set("DEEPEVAL_OPENAI_BASE_URL")
     else:
-        os.environ.setdefault("OPENAI_BASE_URL", value)
+        os.environ.setdefault("DEEPEVAL_OPENAI_BASE_URL", value)
     try:
         import pi_agent_config
 
@@ -210,6 +233,124 @@ def _validate_llm_base_url(url: str, *, timeout_s: float = 5.0) -> str | None:
         )
 
 
+def _wait_for_http_models(
+    url: str, *, timeout_s: float = 180.0, opener=None
+) -> str | None:
+    """
+    Wait until the OpenAI-compatible server answers HTTP 200 on ``/v1/models``.
+
+    A bare TCP connect succeeds as soon as the container's port is published,
+    while the model may still be loading — connections then fail later with
+    ``ConnectError('All connection attempts failed')``. Returns an error
+    message, or None once the endpoint answers.
+    """
+    import time
+    import urllib.request
+
+    base = (url or "").strip().rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    models_url = f"{base}/v1/models"
+    open_url = opener or urllib.request.urlopen
+    deadline = time.monotonic() + timeout_s
+    last_error = ""
+    while time.monotonic() < deadline:
+        try:
+            with open_url(models_url, timeout=5) as resp:
+                if resp.status == 200:
+                    return None
+                last_error = f"HTTP {resp.status}"
+        except Exception as exc:  # noqa: BLE001 - report and retry until deadline
+            last_error = str(exc)
+        time.sleep(2.0)
+    return f"{models_url} not ready after {timeout_s:.0f}s ({last_error})"
+
+
+def _apply_deepeval_openai_base_url_override(
+    openai_base_url: str | None, *, explicit: bool
+) -> str | None:
+    """
+    Force ``DEEPEVAL_OPENAI_BASE_URL`` when ``--deepeval-openai-base-url`` was typed explicitly.
+
+    Returns a validation error string (unreachable host) or None. The value is
+    written to ``os.environ`` unconditionally, so it beats the shell environment
+    and both config env files.
+    """
+    if not (openai_base_url and explicit):
+        return None
+    url_error = _validate_llm_base_url(openai_base_url)
+    if url_error:
+        return url_error
+    os.environ["DEEPEVAL_OPENAI_BASE_URL"] = openai_base_url.strip()
+    _flag_set("DEEPEVAL_OPENAI_BASE_URL")
+    return None
+
+
+def _apply_deepeval_openai_model_override(
+    openai_model: str | None, *, explicit: bool
+) -> None:
+    """Force ``DEEPEVAL_OPENAI_MODEL_NAME`` when ``--deepeval-openai-model`` was typed explicitly.
+
+    ``config/app_config.env`` is loaded into the process env before agent.env is
+    applied, and agent.env only fills keys absent from the real env — so a stale
+    model pinned in app_config.env otherwise wins. An explicit flag overrides all.
+    """
+    if openai_model and explicit:
+        os.environ["DEEPEVAL_OPENAI_MODEL_NAME"] = openai_model.strip()
+        _flag_set("DEEPEVAL_OPENAI_MODEL_NAME")
+
+
+def _warn_judge_model_mismatch() -> None:
+    """Note when the judge model differs from the agent orchestrator model."""
+    judge_model = _env_first("DEEPEVAL_OPENAI_MODEL_NAME", "OPENAI_MODEL_NAME")
+    agent_model = (
+        os.environ.get("AGENT_DEFAULT_MODEL")
+        or os.environ.get("AGENT_LLAMA_MODEL_ID")
+        or ""
+    ).strip()
+    if judge_model and agent_model and judge_model != agent_model:
+        print(
+            f"Note: DeepEval judge model DEEPEVAL_OPENAI_MODEL_NAME={judge_model} differs "
+            f"from agent model {agent_model}; pass --deepeval-openai-model to align them.",
+            flush=True,
+        )
+
+
+def _repair_deepeval_openai_base_url_for_host(
+    *,
+    include_agent_env: bool,
+    validator=_validate_llm_base_url,
+) -> str | None:
+    """
+    The DeepEval judge (``USE_DEEPEVAL_OPENAI_MODEL=1``) prefers ``DEEPEVAL_OPENAI_BASE_URL``. A
+    stale shell-exported value — e.g. the in-network ``llama-inference`` alias,
+    which only resolves inside the compose network — makes every judge call
+    fail with ``Connection error. (cause: ConnectError('All connection
+    attempts failed'))`` on host runs. On agentic runs, if ``DEEPEVAL_OPENAI_BASE_URL``
+    is unreachable from the host but ``AGENT_LLAMA_BASE_URL`` is reachable, aim
+    the judge at the latter. Returns the URL written, or None.
+    """
+    if not include_agent_env:
+        return None
+    openai_url = _env_first("DEEPEVAL_OPENAI_BASE_URL", "OPENAI_BASE_URL")
+    agent_url = (os.environ.get("AGENT_LLAMA_BASE_URL") or "").strip()
+    if (
+        openai_url
+        and agent_url
+        and openai_url.rstrip("/") != agent_url.rstrip("/")
+        and validator(openai_url)
+        and not validator(agent_url)
+    ):
+        os.environ["DEEPEVAL_OPENAI_BASE_URL"] = agent_url
+        print(
+            f"DEEPEVAL_OPENAI_BASE_URL {openai_url} is unreachable from the host; "
+            f"pointing the DeepEval judge at AGENT_LLAMA_BASE_URL={agent_url}",
+            flush=True,
+        )
+        return agent_url
+    return None
+
+
 def _apply_vlm_endpoint_env(llm_base_url: str | None, model: str | None) -> None:
     """
     When ``--llm-base-url`` points at an OpenAI-compatible inference server, also aim
@@ -225,9 +366,12 @@ def _apply_vlm_endpoint_env(llm_base_url: str | None, model: str | None) -> None
         return
     base = value[:-3] if value.endswith("/v1") else value
     os.environ["INFERENCE_SERVER_API_URL"] = base
+    _flag_set("INFERENCE_SERVER_API_URL")
     if (model or "").strip():
         os.environ["DEFAULT_INFERENCE_SERVER_VLM_MODEL"] = model.strip()
         os.environ["INFERENCE_SERVER_MODEL_NAME"] = model.strip()
+        _flag_set("DEFAULT_INFERENCE_SERVER_VLM_MODEL")
+        _flag_set("INFERENCE_SERVER_MODEL_NAME")
 
 
 def _git_commit_short() -> str:
@@ -912,7 +1056,10 @@ def _score_agent_deepeval_metrics(
                         "AGENT_EVAL_DEEPEVAL_TRACING": os.environ.get(
                             "AGENT_EVAL_DEEPEVAL_TRACING"
                         ),
-                        "OPENAI_BASE_URL": os.environ.get("OPENAI_BASE_URL"),
+                        "DEEPEVAL_OPENAI_BASE_URL": _env_first(
+                            "DEEPEVAL_OPENAI_BASE_URL", "OPENAI_BASE_URL"
+                        )
+                        or None,
                     },
                     indent=2,
                 ),
@@ -925,7 +1072,7 @@ def _score_agent_deepeval_metrics(
         from arize_monitoring import agent_eval_deepeval_tracing_enabled
     except ImportError:
         try:
-            from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+            from app_evals.arize_monitoring import agent_eval_deepeval_tracing_enabled
         except ImportError:
             print(
                 "[benchmark] deepeval scoring skipped: arize_monitoring not importable",
@@ -1613,7 +1760,11 @@ def _apply_agent_env_for_agentic_surfaces(surfaces: set[SurfaceChoice]) -> None:
     for key, value in dotenv_values(agent_env).items():
         if not key or value is None:
             continue
+        # Real shell/compose env (snapshot at import) wins; so do keys written by
+        # explicitly typed CLI flags in main() — the snapshot predates those.
         if key in _PRISTINE_ENV and key not in always_apply:
+            continue
+        if key in _FLAG_SET_ENV_KEYS:
             continue
         os.environ[key] = str(value)
         applied += 1
@@ -1642,6 +1793,13 @@ def run_benchmark_suite(
     pii_method_by_case: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], int]:
     _apply_agent_env_for_agentic_surfaces(surfaces)
+    # After agent.env is applied: if the judge's preferred DEEPEVAL_OPENAI_BASE_URL is
+    # unreachable from the host but AGENT_LLAMA_BASE_URL is, use the latter.
+    _repair_deepeval_openai_base_url_for_host(
+        include_agent_env=bool(surfaces & {"agent", "harness"})
+    )
+    if {"agent", "harness"} & set(surfaces):
+        _warn_judge_model_mismatch()
     git_commit = _git_commit_short()
     suite_id = suite_id or _new_suite_id()
     _set_benchmark_csv_env(suite_id, git_commit)
@@ -1705,6 +1863,14 @@ def run_benchmark_suite(
         ).strip()
         or None,
         "agent_llm_base_url": (os.environ.get("AGENT_LLAMA_BASE_URL") or "").strip()
+        or None,
+        "deepeval_openai_base_url": _env_first(
+            "DEEPEVAL_OPENAI_BASE_URL", "OPENAI_BASE_URL"
+        )
+        or None,
+        "deepeval_openai_model_name": _env_first(
+            "DEEPEVAL_OPENAI_MODEL_NAME", "OPENAI_MODEL_NAME"
+        )
         or None,
         "inference_server_api_url": (
             os.environ.get("INFERENCE_SERVER_API_URL") or ""
@@ -1859,7 +2025,7 @@ def _write_gold_audit(gold_root: Path, dest: Path) -> int:
     lines.extend(
         [
             "",
-            "Regenerate: `python agent-redact/eval/run_benchmark_suite.py --audit-only`",
+            "Regenerate: `python app_evals/run_benchmark_suite.py --audit-only`",
             "",
         ]
     )
@@ -1948,14 +2114,40 @@ def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
         default=_env_default(
             "BENCHMARK_LLM_BASE_URL",
             "AGENT_LLAMA_BASE_URL",
+            "DEEPEVAL_OPENAI_BASE_URL",
             "OPENAI_BASE_URL",
             include_agent_env=include_agent_env,
         ),
         help="Base URL of the OpenAI-compatible inference server serving the agent "
         "orchestrator LLM, e.g. the llama.cpp server for --provider llama-cpp "
-        "(sets AGENT_LLAMA_BASE_URL; /v1 appended if missing, and OPENAI_BASE_URL "
+        "(sets AGENT_LLAMA_BASE_URL; /v1 appended if missing, and DEEPEVAL_OPENAI_BASE_URL "
         "if unset). Default: $BENCHMARK_LLM_BASE_URL / $AGENT_LLAMA_BASE_URL / "
-        "$OPENAI_BASE_URL from the environment or config/agent.env.",
+        "$DEEPEVAL_OPENAI_BASE_URL from the environment or config/agent.env.",
+    )
+    p.add_argument(
+        "--deepeval-openai-base-url",
+        default=_env_default(
+            "DEEPEVAL_OPENAI_BASE_URL",
+            "OPENAI_BASE_URL",
+            include_agent_env=include_agent_env,
+        ),
+        help="OpenAI-compatible base URL used by the DeepEval judge when "
+        "USE_DEEPEVAL_OPENAI_MODEL=1 (sets DEEPEVAL_OPENAI_BASE_URL). Unlike every other source, an "
+        "explicitly typed --deepeval-openai-base-url overrides the shell environment, "
+        "config/agent.env and config/app_config.env alike (default: $DEEPEVAL_OPENAI_BASE_URL).",
+    )
+    p.add_argument(
+        "--deepeval-openai-model",
+        default=_env_default(
+            "DEEPEVAL_OPENAI_MODEL_NAME",
+            "OPENAI_MODEL_NAME",
+            include_agent_env=include_agent_env,
+        ),
+        help="Model name used by the DeepEval judge when USE_DEEPEVAL_OPENAI_MODEL=1 (sets "
+        "DEEPEVAL_OPENAI_MODEL_NAME). An explicitly typed --deepeval-openai-model overrides the shell "
+        "environment, config/agent.env and config/app_config.env alike — the latter "
+        "may otherwise pin a stale model that is no longer served (default: "
+        "$DEEPEVAL_OPENAI_MODEL_NAME).",
     )
     p.add_argument(
         "--ocr-method",
@@ -2119,16 +2311,17 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 2
 
-    # An explicitly typed --llm-base-url also overrides a stale OPENAI_BASE_URL
-    # (shell/config), which the DeepEval judge prefers when USE_OPENAI_MODEL=1.
+    # An explicitly typed --llm-base-url also overrides a stale DEEPEVAL_OPENAI_BASE_URL
+    # (shell/config), which the DeepEval judge prefers when USE_DEEPEVAL_OPENAI_MODEL=1.
     raw_argv = argv if argv is not None else sys.argv[1:]
-    llm_base_url_explicit = "--llm-base-url" in {
-        tok.split("=", 1)[0] for tok in raw_argv if tok.startswith("--")
-    }
+    argv_flags = {tok.split("=", 1)[0] for tok in raw_argv if tok.startswith("--")}
+    llm_base_url_explicit = "--llm-base-url" in argv_flags
+    deepeval_openai_base_url_explicit = "--deepeval-openai-base-url" in argv_flags
+    deepeval_openai_model_explicit = "--deepeval-openai-model" in argv_flags
 
     # Fail-fast validate the agent-LLM URL only when an agentic surface will use
     # it, or the user typed --llm-base-url explicitly. A main-only run can inherit
-    # OPENAI_BASE_URL from the app config (DeepEval judge / app VLM); that is not
+    # DEEPEVAL_OPENAI_BASE_URL from the app config (DeepEval judge / app VLM); that is not
     # an agent endpoint and must not be connection-checked here.
     if args.llm_base_url and (include_agent_env or llm_base_url_explicit):
         url_error = _validate_llm_base_url(args.llm_base_url)
@@ -2141,6 +2334,32 @@ def main(argv: list[str] | None = None) -> int:
         args.llm_base_url, force_openai_base_url=llm_base_url_explicit
     )
     _apply_vlm_endpoint_env(args.llm_base_url, args.model)
+    # An explicitly typed --deepeval-openai-base-url overrides every env source (shell,
+    # config/agent.env, config/app_config.env) for the DeepEval judge. Applied
+    # last so it also beats the --llm-base-url force above, and set in os.environ
+    # before run_benchmark_suite() applies agent.env ("real env still wins"),
+    # so the file cannot clobber it.
+    openai_url_error = _apply_deepeval_openai_base_url_override(
+        args.deepeval_openai_base_url,
+        explicit=deepeval_openai_base_url_explicit,
+    )
+    if openai_url_error:
+        print(openai_url_error, file=sys.stderr)
+        return 2
+    # TCP-accept is not readiness: wait for /v1/models to answer HTTP 200 so a
+    # still-loading model server doesn't fail every judge call mid-run.
+    if args.deepeval_openai_base_url and deepeval_openai_base_url_explicit:
+        ready_error = _wait_for_http_models(args.deepeval_openai_base_url)
+        if ready_error:
+            print(f"--deepeval-openai-base-url {ready_error}", file=sys.stderr)
+            return 2
+    # Same precedence rule as --deepeval-openai-base-url, for the judge model name: an
+    # explicitly typed --deepeval-openai-model beats the shell and both config env files
+    # (config/app_config.env can pin a model that is no longer served).
+    _apply_deepeval_openai_model_override(
+        args.deepeval_openai_model,
+        explicit=deepeval_openai_model_explicit,
+    )
 
     try:
         explicit_flags = getattr(args, "_explicit_flags", None) or set()

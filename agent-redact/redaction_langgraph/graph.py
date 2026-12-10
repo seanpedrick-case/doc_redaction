@@ -68,7 +68,9 @@ explicitly asks to stop, or you paused with `CLARIFICATION_NEEDED:` / `request_c
    (pass redacted_pdf_relative_path as that PDF only — never the review CSV; omit it for pre-apply)
 
 Do not stop after step 2 or after a failed verify_coverage — read tool errors, fix paths/CSV, and continue.
-Prefer relative paths within the session workspace. Download artifacts via tool results; never assume shared disk
+Use workspace-relative paths with forward slashes ONLY — never absolute host paths (C:\\Users\\...) or raw
+backslash strings (r"C:\\...") in tool arguments or script bodies; they break tool-call JSON parsing.
+Download artifacts via tool results; never assume shared disk
 with the remote doc_redaction server except files already saved in your workspace.
 """
 
@@ -113,7 +115,11 @@ def _build_llm():
 
     return ChatOpenAI(
         base_url=base_url,
-        api_key=os.environ.get("OPENAI_API_KEY") or "not-needed",
+        api_key=(
+            os.environ.get("DEEPEVAL_OPENAI_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or "not-needed"
+        ),
         model=model_id,
         temperature=0.2,
         max_tokens=langgraph_max_output_tokens(),

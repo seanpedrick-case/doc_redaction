@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-_EVAL = Path(__file__).resolve().parents[1] / "agent-redact" / "eval"
+_EVAL = Path(__file__).resolve().parents[1] / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 

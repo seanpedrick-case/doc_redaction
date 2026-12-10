@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[1]
-_EVAL = _REPO / "agent-redact" / "eval"
+_EVAL = _REPO / "app_evals"
 for _p in (str(_REPO), str(_EVAL)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -87,7 +87,11 @@ def test_already_agent_type_skips(monkeypatch):
     assert os.environ[FLAG] == "0"
 
 
-AGENT_LLM_KEYS = ("BENCHMARK_LLM_BASE_URL", "AGENT_LLAMA_BASE_URL", "OPENAI_BASE_URL")
+AGENT_LLM_KEYS = (
+    "BENCHMARK_LLM_BASE_URL",
+    "AGENT_LLAMA_BASE_URL",
+    "DEEPEVAL_OPENAI_BASE_URL",
+)
 
 
 @pytest.fixture
@@ -192,3 +196,192 @@ def test_apply_per_case_pii_method():
     # no mapping -> unchanged object
     assert rbs._apply_per_case_pii_method(base, "case_a", None) is base
     assert replace(base).pii_identification_method == "AWS Comprehend"
+
+
+def _fake_validator(bad_urls):
+    def validate(url, *, timeout_s=5.0):
+        return None if url not in bad_urls else f"unreachable: {url}"
+
+    return validate
+
+
+def test_repair_openai_base_url_swaps_unreachable_shell_value(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
+    written = rbs._repair_deepeval_openai_base_url_for_host(
+        include_agent_env=True,
+        validator=_fake_validator({"http://llama-inference:8080/v1"}),
+    )
+    assert written == "http://localhost:8001/v1"
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+
+
+def test_repair_openai_base_url_keeps_reachable_value(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
+    written = rbs._repair_deepeval_openai_base_url_for_host(
+        include_agent_env=True, validator=_fake_validator(set())
+    )
+    assert written is None
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+
+
+def test_repair_openai_base_url_noop_for_main_only(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8001/v1")
+    written = rbs._repair_deepeval_openai_base_url_for_host(
+        include_agent_env=False,
+        validator=_fake_validator({"http://llama-inference:8080/v1"}),
+    )
+    assert written is None
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+
+
+def test_repair_openai_base_url_noop_when_both_unreachable(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:9999/v1")
+    written = rbs._repair_deepeval_openai_base_url_for_host(
+        include_agent_env=True,
+        validator=_fake_validator(
+            {"http://llama-inference:8080/v1", "http://localhost:9999/v1"}
+        ),
+    )
+    assert written is None
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+
+
+def test_parser_accepts_openai_base_url_flag():
+    parser = rbs._build_parser(include_agent_env=True)
+    args = parser.parse_args(["--deepeval-openai-base-url", "http://localhost:8001/v1"])
+    assert args.deepeval_openai_base_url == "http://localhost:8001/v1"
+
+
+def test_openai_base_url_override_forces_env(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    # Reachable loopback URL passes validation without network dependence.
+    err = rbs._apply_deepeval_openai_base_url_override(
+        "http://127.0.0.1:9/v1", explicit=True
+    )
+    # Port 9 is almost certainly closed -> validation error, env untouched.
+    assert err is not None
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+
+
+def test_openai_base_url_override_noop_when_not_explicit(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    err = rbs._apply_deepeval_openai_base_url_override(
+        "http://localhost:8001/v1", explicit=False
+    )
+    assert err is None
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://llama-inference:8080/v1"
+
+
+def test_openai_base_url_override_sets_env_on_success(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_BASE_URL", "http://llama-inference:8080/v1")
+    monkeypatch.setattr(
+        rbs, "_validate_llm_base_url", lambda url, *, timeout_s=5.0: None
+    )
+    err = rbs._apply_deepeval_openai_base_url_override(
+        "http://localhost:8001/v1", explicit=True
+    )
+    assert err is None
+    assert os.environ["DEEPEVAL_OPENAI_BASE_URL"] == "http://localhost:8001/v1"
+
+
+def test_parser_accepts_openai_model_flag():
+    parser = rbs._build_parser(include_agent_env=True)
+    args = parser.parse_args(["--deepeval-openai-model", "unsloth/Qwen3.8-27B-GGUF"])
+    assert args.deepeval_openai_model == "unsloth/Qwen3.8-27B-GGUF"
+
+
+def test_openai_model_override_forces_env(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    rbs._apply_deepeval_openai_model_override("unsloth/Qwen3.8-27B-GGUF", explicit=True)
+    assert os.environ["DEEPEVAL_OPENAI_MODEL_NAME"] == "unsloth/Qwen3.8-27B-GGUF"
+
+
+def test_openai_model_override_noop_when_not_explicit(monkeypatch):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    rbs._apply_deepeval_openai_model_override(
+        "unsloth/Qwen3.8-27B-GGUF", explicit=False
+    )
+    assert os.environ["DEEPEVAL_OPENAI_MODEL_NAME"] == "unsloth/Qwen4-35B-A3B-GGUF"
+
+
+def test_warn_judge_model_mismatch(monkeypatch, capsys):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "unsloth/Qwen4-35B-A3B-GGUF")
+    monkeypatch.setenv("AGENT_DEFAULT_MODEL", "unsloth/Qwen3.8-27B-GGUF")
+    rbs._warn_judge_model_mismatch()
+    out = capsys.readouterr().out
+    assert (
+        "Qwen4-35B" in out and "Qwen3.8-27B" in out and "--deepeval-openai-model" in out
+    )
+
+
+def test_warn_judge_model_mismatch_silent_when_aligned(monkeypatch, capsys):
+    monkeypatch.setenv("DEEPEVAL_OPENAI_MODEL_NAME", "unsloth/Qwen3.8-27B-GGUF")
+    monkeypatch.setenv("AGENT_DEFAULT_MODEL", "unsloth/Qwen3.8-27B-GGUF")
+    rbs._warn_judge_model_mismatch()
+    assert capsys.readouterr().out == ""
+
+
+def test_wait_for_http_models_ready():
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    calls = []
+
+    def opener(url, timeout=5):
+        calls.append(url)
+        return FakeResp()
+
+    assert (
+        rbs._wait_for_http_models(
+            "http://localhost:8001/v1", timeout_s=5, opener=opener
+        )
+        is None
+    )
+    assert calls == ["http://localhost:8001/v1/models"]
+
+
+def test_wait_for_http_models_retries_until_deadline():
+    def opener(url, timeout=5):
+        raise OSError("connection refused")
+
+    err = rbs._wait_for_http_models(
+        "http://localhost:8001/v1", timeout_s=0.1, opener=opener
+    )
+    assert err is not None and "not ready" in err and "connection refused" in err
+
+
+def test_flag_set_env_key_survives_agent_env_apply(fake_agent_env_repo, monkeypatch):
+    """An explicitly typed CLI flag (recorded post-snapshot) must not be
+    clobbered by config/agent.env's value for the same key."""
+    (fake_agent_env_repo / "config" / "agent.env").write_text(
+        "AGENT_LLAMA_BASE_URL=http://localhost:8001/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rbs, "_FLAG_SET_ENV_KEYS", set())
+    monkeypatch.setenv("AGENT_LLAMA_BASE_URL", "http://localhost:8002/v1")
+    rbs._flag_set("AGENT_LLAMA_BASE_URL")
+    rbs._apply_agent_env_for_agentic_surfaces({"agent"})
+    assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://localhost:8002/v1"
+
+
+def test_agent_env_apply_still_overrides_non_flag_keys(
+    fake_agent_env_repo, monkeypatch
+):
+    (fake_agent_env_repo / "config" / "agent.env").write_text(
+        "AGENT_LLAMA_BASE_URL=http://localhost:8001/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rbs, "_FLAG_SET_ENV_KEYS", set())
+    monkeypatch.delenv("AGENT_LLAMA_BASE_URL", raising=False)
+    rbs._apply_agent_env_for_agentic_surfaces({"agent"})
+    assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://localhost:8001/v1"

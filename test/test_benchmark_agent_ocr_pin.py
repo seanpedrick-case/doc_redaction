@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[1]
-_EVAL = _REPO / "agent-redact" / "eval"
+_EVAL = _REPO / "app_evals"
 _SHARED = _REPO / "agent-redact" / "shared"
 for _p in (str(_REPO), str(_EVAL), str(_SHARED)):
     if _p not in sys.path:

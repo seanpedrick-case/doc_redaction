@@ -3,7 +3,7 @@
 
 Example::
 
-    python agent-redact/eval/compare_ocr_words_csvs.py \\
+    python app_evals/compare_ocr_words_csvs.py \\
         gold/example/ocr_results_with_words.csv \\
         runs/run_xxx/ocr_results_with_words.csv
 """

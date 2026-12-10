@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "gold_case_dir",
         type=Path,
-        help="Gold case directory (e.g. agent-redact/eval/gold/example_live)",
+        help="Gold case directory (e.g. app_evals/gold/example_live)",
     )
     args = p.parse_args(argv)
     try:
