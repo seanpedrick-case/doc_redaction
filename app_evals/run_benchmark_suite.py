@@ -1022,10 +1022,17 @@ def _run_agent_surface(
     if not summary_path.is_file():
         policy = gates.policy_gate or {}
         pass_strict = policy.get("pass_strict")
+        workflow_incomplete = False
+        try:
+            from eval_run_summary_csv import run_dir_workflow_incomplete
+
+            workflow_incomplete = run_dir_workflow_incomplete(out_dir)
+        except Exception:
+            workflow_incomplete = False
         summary = {
             "document_name": case_dir.name,
             "gold_case": str(case_dir.resolve()),
-            "workflow_incomplete": False,
+            "workflow_incomplete": workflow_incomplete,
             "overall_pass": gates.exit_code == 0 and bool(pass_strict),
             "metrics": deepeval_metrics or [],
         }
@@ -1371,6 +1378,18 @@ def _parse_bool(value: str) -> bool | None:
     return None
 
 
+def _parse_skip_flag(value: str | None) -> bool:
+    """Truthy check for ``*_skipped`` columns that also tolerates the "1.0"/"0.0"
+    floats written by older writers (unlike ``_parse_bool``, which must leave
+    numeric metric values like "1.0" alone)."""
+    if _parse_bool(value or "") is True:
+        return True
+    try:
+        return float((value or "").strip()) == 1.0
+    except ValueError:
+        return False
+
+
 def _suite_summary_rows(summary_csv_path: Path, suite_id: str) -> list[dict[str, Any]]:
     """Aggregate per-metric stats across all task runs of one benchmark suite.
 
@@ -1395,7 +1414,24 @@ def _suite_summary_rows(summary_csv_path: Path, suite_id: str) -> list[dict[str,
     for surface in sorted(by_surface):
         surface_rows = by_surface[surface]
         for metric in _SUITE_SUMMARY_METRIC_COLUMNS:
-            values = [(r.get(metric) or "").strip() for r in surface_rows]
+            # Rows whose skipped flag is truthy are excluded, so the per-metric
+            # n reflects only scored tasks (n < task count means some tasks were
+            # skipped for that metric). The flag column is <metric>_skipped, or
+            # <base>_skipped for suffixed metrics (gold_geometry_f1 ->
+            # gold_geometry_skipped, ocr_gold_f1 -> ocr_gold_skipped, ...).
+            skip_col = f"{metric}_skipped"
+            if not surface_rows or skip_col not in surface_rows[0]:
+                base = metric
+                for suffix in ("_f1", "_recall", "_precision", "_score", "_pass"):
+                    if base.endswith(suffix):
+                        base = base[: -len(suffix)]
+                        break
+                skip_col = f"{base}_skipped"
+            values = [
+                (r.get(metric) or "").strip()
+                for r in surface_rows
+                if not _parse_skip_flag(r.get(skip_col))
+            ]
             values = [v for v in values if v != ""]
             if not values:
                 continue
@@ -1598,6 +1634,9 @@ _BENCHMARK_RUN_SUMMARY_BASE_COLUMNS: tuple[str, ...] = (
     "pii_method_by_case",
     "doc_redaction_gradio_url",
     "suite_total_duration_s",
+    "pass_threshold_gold_f1",
+    "pass_threshold_ocr_f1",
+    "pass_threshold_gold_iou",
 )
 
 
@@ -1622,6 +1661,23 @@ def _benchmark_run_summary_base_row(
 ) -> dict[str, Any]:
     env = envelope or {}
     overrides = env.get("stack_overrides") or {}
+    try:
+        from eval_run_summary_csv import _pass_threshold_columns
+
+        thresholds = _pass_threshold_columns()
+    except Exception:
+        thresholds = {
+            "pass_threshold_gold_f1": (
+                os.environ.get("AGENT_EVAL_MIN_GOLD_F1") or ""
+            ).strip(),
+            "pass_threshold_ocr_f1": (
+                os.environ.get("AGENT_EVAL_MIN_OCR_F1") or ""
+            ).strip(),
+            "pass_threshold_gold_iou": (
+                os.environ.get("AGENT_EVAL_GOLD_IOU_THRESHOLD") or ""
+            ).strip()
+            or "0.85",
+        }
     return {
         "benchmark_suite_id": suite_id,
         "git_commit": env.get("git_commit") or "",
@@ -1641,6 +1697,7 @@ def _benchmark_run_summary_base_row(
         "chosen_ocr_model": overrides.get("chosen_ocr_model") or "",
         "pii_method_by_case": json.dumps(env.get("pii_method_by_case") or {}),
         "doc_redaction_gradio_url": env.get("doc_redaction_gradio_url") or "",
+        **thresholds,
     }
 
 
@@ -1652,13 +1709,28 @@ def append_benchmark_run_summary_csv(
 ) -> Path:
     """Append one wide row per surface to ``benchmark_run_summary.csv``.
 
-    Each row carries the suite's config (OCR/PII overrides, orchestrator, …) plus
-    every aggregated metric as ``<metric>`` (mean for numeric/duration, true_ratio
-    for bool) and ``<metric>__n``, so benchmark runs with different settings can be
-    compared across runs the same way ``eval_run_summary.csv`` compares single runs.
+    Each row carries the suite's config (OCR/PII overrides, orchestrator on
+    agent/harness rows only, …) plus every aggregated metric as ``<metric>``
+    (mean for numeric/duration, true_ratio for bool) and ``<metric>__n``, so
+    benchmark runs with different settings can be compared across runs the same
+    way ``eval_run_summary.csv`` compares single runs. ``total_duration_s`` on a
+    surface row is that surface's summed case time; ``suite_total_duration_s``
+    keeps the whole-suite wall time.
     """
     dest = outputs_dir / "benchmark_run_summary.csv"
     base = _benchmark_run_summary_base_row(suite_id, envelope)
+
+    # Sum per-case durations per surface from the envelope so each surface row
+    # can carry its own total_duration_s instead of the duplicated suite total.
+    surface_durations: dict[str, float] = {}
+    for case in (envelope or {}).get("cases") or []:
+        for surf, rec in (case.get("surfaces") or {}).items():
+            if isinstance(rec, dict) and isinstance(
+                rec.get("duration_s"), (int, float)
+            ):
+                surface_durations[str(surf)] = surface_durations.get(
+                    str(surf), 0.0
+                ) + float(rec["duration_s"])
 
     # Suite-level row (surface "ALL") first, so its value lands on every row.
     for row in rows:
@@ -1678,11 +1750,25 @@ def append_benchmark_run_summary_csv(
             continue
         out = per_surface.setdefault(surface, dict(base))
         out["surface"] = surface
+        if surface not in ("agent", "harness"):
+            # The orchestrator only drives the agentic surfaces; blank it on
+            # main rows so it cannot be misread as a main-app setting.
+            out["orchestrator"] = ""
+        # Per-surface wall time: the base row's total_duration_s is the whole
+        # suite, which would otherwise be duplicated identically on every
+        # surface row of the same suite. suite_total_duration_s keeps the
+        # suite-level figure.
+        if surface in surface_durations:
+            out["total_duration_s"] = round(surface_durations[surface], 3)
         out.setdefault("app_version", row.get("app_version") or base["app_version"])
         if not metric:
             continue
         out[metric] = "" if value is None else value
-        out[f"{metric}__n"] = row.get("n") or ""
+        # The skipped ratio column already conveys how many tasks were skipped
+        # (and n is the surface's task count for every metric), so don't emit
+        # a separate <metric>_skipped__n column.
+        if not metric.endswith("_skipped"):
+            out[f"{metric}__n"] = row.get("n") or ""
 
     fieldnames = list(_BENCHMARK_RUN_SUMMARY_BASE_COLUMNS)
     for out in per_surface.values():
@@ -1697,12 +1783,17 @@ def append_benchmark_run_summary_csv(
             reader = csv.DictReader(fh)
             existing_header = list(reader.fieldnames or [])
             existing_rows = list(reader)
-        # Union the header so older files gain newly introduced metric columns.
-        if existing_header and any(k not in existing_header for k in fieldnames):
-            fieldnames = existing_header + [
-                k for k in fieldnames if k not in existing_header
-            ]
-            rewrite = True
+        # Always write against the existing header order (plus any newly
+        # introduced metric columns). The metric set per run depends on which
+        # surfaces ran, so a fresh ``fieldnames`` can order the same columns
+        # differently from the on-disk header; appending in that order would
+        # silently shift every value into the wrong column. Rewrite only when
+        # the header actually gains columns.
+        if existing_header:
+            new_keys = [k for k in fieldnames if k not in existing_header]
+            fieldnames = existing_header + new_keys
+            if new_keys:
+                rewrite = True
 
     with dest.open("w" if rewrite else "a", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
@@ -2372,6 +2463,13 @@ def main(argv: list[str] | None = None) -> int:
             pii_llm_model=args.pii_llm_model,
             ocr_method_explicit="--ocr-method" in explicit_flags,
             local_ocr_model_explicit="--chosen-local-ocr-model" in explicit_flags,
+            chosen_ocr_model_explicit="--chosen-ocr-model" in explicit_flags,
+            pii_llm_model_explicit="--pii-llm-model" in explicit_flags,
+            inference_server_vlm_model=(
+                (args.model or "").strip()
+                or (os.environ.get("DEFAULT_INFERENCE_SERVER_VLM_MODEL") or "").strip()
+                or None
+            ),
         )
         envelope, code = run_benchmark_suite(
             gold_root=gold_root,

@@ -146,7 +146,15 @@ def _parse_float(raw: str | None) -> float | None:
 
 
 def _is_truthy(raw: str | None) -> bool:
-    return bool(raw) and raw.strip().lower() in {"1", "true", "yes", "y", "t", "pass"}
+    if not raw:
+        return False
+    text = raw.strip().lower()
+    if text in {"1", "true", "yes", "y", "t", "pass"}:
+        return True
+    try:  # tolerate "1.0" written by older writers
+        return float(text) == 1.0
+    except ValueError:
+        return False
 
 
 def _parse_binary(raw: str | None) -> bool | None:
@@ -164,6 +172,21 @@ def _parse_binary(raw: str | None) -> bool | None:
 
 def _config_label(row: dict[str, str], config_cols: Sequence[str]) -> str:
     return " | ".join((row.get(c) or "").strip() or "-" for c in config_cols)
+
+
+def _skip_col_for(metric: str, row: dict[str, str]) -> str:
+    """Skipped-flag column for a metric: ``<metric>_skipped`` when present, else
+    ``<base>_skipped`` with the score suffix stripped (``gold_geometry_f1`` ->
+    ``gold_geometry_skipped``, ``ocr_gold_f1`` -> ``ocr_gold_skipped``)."""
+    direct = f"{metric}_skipped"
+    if direct in row:
+        return direct
+    base = metric
+    for suffix in ("_f1", "_recall", "_precision", "_score", "_pass"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    return f"{base}_skipped"
 
 
 def default_csv_path() -> Path:
@@ -207,13 +230,13 @@ def build_task_config_table(
         )
         cell["n_runs"] += 1
         for metric in metrics:
-            if _is_truthy(row.get(f"{metric}_skipped")):
+            if _is_truthy(row.get(_skip_col_for(metric, row))):
                 continue
             value = _parse_float(row.get(metric))
             if value is not None:
                 cell["metrics"][metric].append(value)
         for col in binary_cols:
-            if _is_truthy(row.get(f"{col}_skipped")):
+            if _is_truthy(row.get(_skip_col_for(col, row))):
                 continue
             value = _parse_binary(row.get(col))
             if value is not None:

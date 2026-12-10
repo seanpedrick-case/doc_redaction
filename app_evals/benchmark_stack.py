@@ -113,7 +113,30 @@ def overrides_from_argv(
     pii_llm_model: str | None = None,
     ocr_method_explicit: bool = True,
     local_ocr_model_explicit: bool = False,
+    chosen_ocr_model_explicit: bool = False,
+    pii_llm_model_explicit: bool = False,
+    inference_server_vlm_model: str | None = None,
 ) -> BenchmarkStackOverrides | None:
+    # ``chosen_ocr_model`` / ``pii_llm_model`` default from env (e.g.
+    # $CLOUD_VLM_MODEL_CHOICE / $CLOUD_LLM_PII_MODEL_CHOICE, often a Bedrock model
+    # like amazon.nova-pro-v1:0). When the flag was not typed explicitly, that env
+    # default must not be recorded as the model in use when the chosen stack does
+    # not use it:
+    if not chosen_ocr_model_explicit and chosen_local_ocr_model:
+        local = chosen_local_ocr_model.strip().lower()
+        if "inference-server" in local:
+            # hybrid-paddle-inference-server / inference-server second pass runs on
+            # the inference-server VLM (set from --model / DEFAULT_INFERENCE_SERVER_VLM_MODEL),
+            # not on the cloud VLM choice.
+            chosen_ocr_model = (inference_server_vlm_model or "").strip() or None
+    if (
+        not pii_llm_model_explicit
+        and pii_method
+        and "llm" not in pii_method.strip().lower()
+    ):
+        # Non-LLM PII route (Local, AWS Comprehend, ...): no PII-detector LLM is
+        # used, so drop the env-defaulted model instead of reporting it.
+        pii_llm_model = None
     if not any(
         (
             ocr_method,

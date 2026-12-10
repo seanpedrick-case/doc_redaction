@@ -336,3 +336,228 @@ def test_benchmark_run_summary_appends_one_row_per_surface(tmp_path):
     assert out[1]["benchmark_suite_id"] == "s2"
     assert out[1]["ocr_gold_f1"] == "0.9118"  # new metric column present
     assert "ocr_gold_f1" in header
+
+
+def test_benchmark_run_summary_appends_aligned_when_metric_order_differs(tmp_path):
+    """Regression: appending a suite whose metric columns are the same set but a
+    different order must not shift values into the wrong columns. The append
+    path must always write against the existing header order, not a freshly
+    computed one."""
+    envelope = {
+        "benchmark_suite_id": "s1",
+        "git_commit": "abc123",
+        "app_version": "2.11.0",
+        "exit_code": 0,
+        "orchestrator": "langgraph",
+        "stack_overrides": {},
+    }
+    rows1 = [
+        _metric_row("s1", "agent", "overall_pass", "bool", 3, true_ratio="0.333333"),
+        _metric_row(
+            "s1", "agent", "policy_strict_pass", "bool", 3, true_ratio="0.666667"
+        ),
+        _metric_row(
+            "s1", "agent", "agent_llm_input_tokens", "numeric", 3, mean="352931.0"
+        ),
+        _metric_row("s1", "agent", "gold_geometry_f1", "numeric", 3, mean="0.638494"),
+    ]
+    dest = append_benchmark_run_summary_csv("s1", tmp_path, rows1, envelope=envelope)
+
+    # second suite: same metric set, different insertion order, no new columns
+    rows2 = [
+        _metric_row("s2", "agent", "gold_geometry_f1", "numeric", 3, mean="0.9"),
+        _metric_row(
+            "s2", "agent", "agent_llm_input_tokens", "numeric", 3, mean="111.0"
+        ),
+        _metric_row("s2", "agent", "policy_strict_pass", "bool", 3, true_ratio="1.0"),
+        _metric_row("s2", "agent", "overall_pass", "bool", 3, true_ratio="0.5"),
+    ]
+    envelope2 = dict(envelope, benchmark_suite_id="s2")
+    append_benchmark_run_summary_csv("s2", tmp_path, rows2, envelope=envelope2)
+
+    with dest.open(encoding="utf-8", newline="") as fh:
+        out = list(csv.DictReader(fh))
+    assert len(out) == 2
+    assert out[0]["policy_strict_pass"] == "0.666667"
+    assert out[0]["agent_llm_input_tokens"] == "352931.0"
+    # the misalignment bug put these under the wrong names:
+    assert out[1]["policy_strict_pass"] == "1.0"
+    assert out[1]["overall_pass"] == "0.5"
+    assert out[1]["agent_llm_input_tokens"] == "111.0"
+    assert out[1]["gold_geometry_f1"] == "0.9"
+
+
+def test_benchmark_run_summary_blanks_orchestrator_for_main_surface(tmp_path):
+    """orchestrator only applies to agent/harness surfaces; main rows must be blank."""
+    envelope = {
+        "benchmark_suite_id": "s1",
+        "git_commit": "abc123",
+        "app_version": "2.11.0",
+        "exit_code": 0,
+        "orchestrator": "langgraph",
+        "stack_overrides": {},
+    }
+    rows = [
+        _metric_row("s1", "main_app", "overall_pass", "bool", 10, true_ratio="0.2"),
+        _metric_row(
+            "s1", "benchmark_agent", "overall_pass", "bool", 3, true_ratio="0.333333"
+        ),
+    ]
+    dest = append_benchmark_run_summary_csv("s1", tmp_path, rows, envelope=envelope)
+    with dest.open(encoding="utf-8", newline="") as fh:
+        out = {r["surface"]: r for r in csv.DictReader(fh)}
+    assert out["main"]["orchestrator"] == ""
+    assert out["agent"]["orchestrator"] == "langgraph"
+
+
+def test_benchmark_run_summary_total_duration_is_per_surface(tmp_path):
+    """total_duration_s on each surface row must be that surface's summed case
+    time, not the suite total duplicated onto every row."""
+    envelope = {
+        "benchmark_suite_id": "s1",
+        "git_commit": "abc123",
+        "app_version": "2.11.0",
+        "total_duration_s": 1000.0,
+        "exit_code": 0,
+        "orchestrator": "pi",
+        "stack_overrides": {},
+        "cases": [
+            {
+                "case_id": "c1",
+                "surfaces": {
+                    "main": {"duration_s": 100.0},
+                    "agent": {"duration_s": 300.0},
+                },
+            },
+            {
+                "case_id": "c2",
+                "surfaces": {
+                    "main": {"duration_s": 50.0},
+                    "agent": {"duration_s": 200.0},
+                },
+            },
+        ],
+    }
+    rows = [
+        _metric_row("s1", "main_app", "overall_pass", "bool", 2, true_ratio="0.5"),
+        _metric_row(
+            "s1", "benchmark_agent", "overall_pass", "bool", 2, true_ratio="1.0"
+        ),
+        _metric_row(
+            "s1", "ALL", "suite_total_duration_s", "duration", 1, mean="1000.0"
+        ),
+    ]
+    dest = append_benchmark_run_summary_csv("s1", tmp_path, rows, envelope=envelope)
+    with dest.open(encoding="utf-8", newline="") as fh:
+        out = {r["surface"]: r for r in csv.DictReader(fh)}
+    assert out["main"]["total_duration_s"] == "150.0"
+    assert out["agent"]["total_duration_s"] == "500.0"
+    assert out["main"]["suite_total_duration_s"] == "1000.0"
+    assert out["agent"]["suite_total_duration_s"] == "1000.0"
+
+
+def test_benchmark_run_summary_base_row_records_pass_thresholds(monkeypatch):
+    from run_benchmark_suite import (
+        _BENCHMARK_RUN_SUMMARY_BASE_COLUMNS,
+        _benchmark_run_summary_base_row,
+    )
+
+    for col in (
+        "pass_threshold_gold_f1",
+        "pass_threshold_ocr_f1",
+        "pass_threshold_gold_iou",
+    ):
+        assert col in _BENCHMARK_RUN_SUMMARY_BASE_COLUMNS
+    monkeypatch.setenv("AGENT_EVAL_MIN_GOLD_F1", "0.85")
+    monkeypatch.setenv("AGENT_EVAL_MIN_OCR_F1", "0.85")
+    monkeypatch.delenv("AGENT_EVAL_GOLD_IOU_THRESHOLD", raising=False)
+    row = _benchmark_run_summary_base_row("s1", {"orchestrator": "pi"})
+    assert row["pass_threshold_gold_f1"] == "0.85"
+    assert row["pass_threshold_ocr_f1"] == "0.85"
+    assert row["pass_threshold_gold_iou"] == "0.85"  # code default
+
+
+def test_suite_summary_rows_exclude_skipped_tasks(tmp_path):
+    """Rows with a truthy <metric>_skipped flag (incl. '1.0' and suffixed metric
+    names like gold_geometry_f1 -> gold_geometry_skipped) are excluded, so the
+    per-metric n drops below the task count."""
+    from run_benchmark_suite import _suite_summary_rows
+
+    csv_path = tmp_path / "eval_run_summary.csv"
+    cols = [
+        "run_source",
+        "benchmark_suite_id",
+        "gold_geometry_f1",
+        "gold_geometry_skipped",
+        "overall_pass",
+    ]
+    rows = [
+        {
+            "run_source": "benchmark_agent",
+            "benchmark_suite_id": "s1",
+            "gold_geometry_f1": "0.9",
+            "gold_geometry_skipped": "False",
+            "overall_pass": "True",
+        },
+        {
+            "run_source": "benchmark_agent",
+            "benchmark_suite_id": "s1",
+            "gold_geometry_f1": "1.0",
+            "gold_geometry_skipped": "True",
+            "overall_pass": "True",
+        },
+        {
+            "run_source": "benchmark_agent",
+            "benchmark_suite_id": "s1",
+            "gold_geometry_f1": "0.8",
+            "gold_geometry_skipped": "1.0",
+            "overall_pass": "False",
+        },
+    ]
+    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
+    out = _suite_summary_rows(csv_path, "s1")
+    geo = next(r for r in out if r["metric"] == "gold_geometry_f1")
+    assert geo["n"] == 1 and geo["mean"] == 0.9  # two skipped rows excluded
+
+
+def test_parse_skip_flag_tolerates_float_strings_but_parse_bool_stays_strict():
+    from run_benchmark_suite import _parse_bool, _parse_skip_flag
+
+    assert _parse_skip_flag("1.0") is True
+    assert _parse_skip_flag("0.0") is False
+    assert _parse_skip_flag("True") is True
+    # metric values like "1.0" must NOT become bools (would flip kind to bool)
+    assert _parse_bool("1.0") is None
+    assert _parse_bool("True") is True
+    assert _parse_bool("nope") is None
+
+
+def test_benchmark_run_summary_omits_skipped_n_columns(tmp_path):
+    """<metric>_skipped ratio columns are kept, but no <metric>_skipped__n."""
+    envelope = {
+        "benchmark_suite_id": "s1",
+        "git_commit": "abc123",
+        "app_version": "2.11.0",
+        "exit_code": 0,
+        "orchestrator": "pi",
+        "stack_overrides": {},
+    }
+    rows = [
+        _metric_row("s1", "agent", "gold_geometry_f1", "numeric", 3, mean="0.7"),
+        _metric_row(
+            "s1", "agent", "gold_geometry_skipped", "bool", 3, true_ratio="0.333333"
+        ),
+        _metric_row("s1", "agent", "overall_pass", "bool", 3, true_ratio="0.666667"),
+    ]
+    dest = append_benchmark_run_summary_csv("s1", tmp_path, rows, envelope=envelope)
+    with dest.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        header = list(reader.fieldnames or [])
+        row = list(reader)[0]
+    assert "gold_geometry_f1__n" in header and "overall_pass__n" in header
+    assert "gold_geometry_skipped" in header  # ratio kept
+    assert not any(h.endswith("_skipped__n") for h in header)
+    assert row["gold_geometry_skipped"] == "0.333333"
