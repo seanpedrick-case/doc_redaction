@@ -517,6 +517,15 @@ Design: rows are grouped by task (`document_name`) and config; repeated runs of 
 
 With small task counts (n < ~8) expect low power — read `mean_diff`, `ci_low/ci_high` and `q_value` together, not just significance. scipy is used when installed; exact stdlib fallbacks (sign / permutation / McNemar / chi-square tail) keep it working without. Use `--min-pairs` (default 3) to suppress underpowered comparisons.
 
+**Whole-run comparison:** [`compare_benchmark_runs.py`](compare_benchmark_runs.py) applies the same principles one level up, to `benchmark_run_summary.csv` (one row per suite x surface). Since each suite runs under exactly one configuration, runs are **unpaired** observations, so it uses an unpaired permutation test on the mean difference (exact enumeration of all C(n1+n2, n1) label assignments for small totals), Mann-Whitney U, bootstrap CI of the mean diff, and probability of superiority for continuous metrics; Fisher's exact test on pooled pass counts (reconstructed from the true ratio + `__n` columns) for binary metrics; Kruskal-Wallis / chi-square omnibus for k >= 3 configs; BH-FDR as before. The `min_p_possible` column reports the smallest two-sided p achievable at your sample sizes (2 / C(n1+n2, n1) — e.g. 2 vs 2 runs can never reach p < 1/3), so low-n "ns" results are interpretable. Use it for run-level metrics with no per-task counterpart (`task_duration_s`, `deepeval_judge_duration_s`, token counts); when runs share gold tasks, `compare_run_stats.py` (paired by task) has more power for the same scores. Default `--config-cols` is `surface,orchestrator,ocr_method,pii_method,pii_llm_model,chosen_local_ocr_model,chosen_ocr_model`; `--metrics all` auto-detects numeric columns:
+
+```bash
+python app_evals/compare_benchmark_runs.py \
+  --csv app_evals/outputs/benchmark_run_summary.csv \
+  --config-cols surface,orchestrator,chosen_local_ocr_model \
+  --out app_evals/outputs/benchmark_run_stats_comparison   # writes .csv + .json
+```
+
 ---
 
 ## Module map
@@ -533,6 +542,7 @@ With small task counts (n < ~8) expect low power — read `mean_diff`, `ci_low/c
 | [`compare_ocr_words_csvs.py`](compare_ocr_words_csvs.py) | Gold vs run word OCR F1 CLI / library |
 | [`compare_policy_lists.py`](compare_policy_lists.py) | Gold vs observed must_redact / deny_list extraction F1 + guardrail |
 | [`compare_run_stats.py`](compare_run_stats.py) | Significance tests (permutation / Wilcoxon / sign / McNemar / Friedman / Cochran) comparing configs in `eval_run_summary.csv` |
+| [`compare_benchmark_runs.py`](compare_benchmark_runs.py) | Whole-run significance tests (unpaired permutation / Mann-Whitney / Fisher / Kruskal-Wallis + bootstrap + `min_p_possible`) comparing configs in `benchmark_run_summary.csv` |
 | [`run_policy_gate.py`](run_policy_gate.py) | Fixture-friendly coverage gate (+ `--dual`) |
 | [`run_agent_regression.py`](run_agent_regression.py) | Local live/offline harness → deterministic gates |
 | [`rescore_run.py`](rescore_run.py) | Re-score a prior run folder vs gold → `eval_summary.json` + CSV (+ DeepEval) |

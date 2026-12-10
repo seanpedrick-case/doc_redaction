@@ -115,3 +115,11 @@ python app_evals/compare_run_stats.py `
   --config-cols model_name,ocr_method `
   --min-pairs 3 `
   --out app_evals/outputs/run_stats_comparison
+
+# Statistical comparison of whole benchmark runs in benchmark_run_summary.csv
+# (unpaired across runs; low-n permutation / Fisher / bootstrap / min_p_possible):
+python app_evals/compare_benchmark_runs.py `
+  --csv app_evals/outputs/benchmark_run_summary.csv `
+  --config-cols surface,orchestrator,chosen_local_ocr_model `
+  --min-runs 2 `
+  --out app_evals/outputs/benchmark_run_stats_comparison
