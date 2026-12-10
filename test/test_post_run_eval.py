@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[1]
 _EVAL = _REPO / "app_evals"
 if str(_EVAL) not in sys.path:
@@ -85,6 +87,7 @@ def test_score_post_run_metrics_three_names(monkeypatch, tmp_path):
 def test_deepeval_judge_error_marks_metric_skipped_not_failed(monkeypatch, tmp_path):
     """A judge exception (e.g. connection refused) must not be recorded as a
     scored pass=False/0.0 — it is skipped so the metric's __n excludes the run."""
+    pytest.importorskip("deepeval")
     import deepeval_metrics
     from post_run_eval import _score_deepeval_metric
 

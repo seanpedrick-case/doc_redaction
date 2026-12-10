@@ -797,15 +797,9 @@ def _score_deepeval_metric(
 
     if not metrics:
         if name == "tool_correctness":
-            fallback = _deterministic_tool_match(gold_case_dir, tool_args)
-            if not observed_tools:
-                # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an
-                # agent turn that made no tool calls is a scored failure, not an error.
-                fallback["reason"] = (
-                    "No tool calls recorded for this run. "
-                    + str(fallback.get("reason") or "")
-                ).strip()
-            return fallback
+            # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an
+            # agent turn that made no tool calls is a scored failure, not an error.
+            return _deterministic_tool_match(gold_case_dir, tool_args)
         if name == "task_completion":
             from deepeval_metrics import _deepeval_judge_model
 
@@ -829,11 +823,7 @@ def _score_deepeval_metric(
     # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an agent turn
     # that made no tool calls is a scored failure, not a metric error.
     if name == "tool_correctness" and not observed_tools:
-        fallback = _deterministic_tool_match(gold_case_dir, tool_args)
-        fallback["reason"] = (
-            "No tool calls recorded for this run. " + str(fallback.get("reason") or "")
-        ).strip()
-        return fallback
+        return _deterministic_tool_match(gold_case_dir, tool_args)
     test_case = LLMTestCase(
         input=task,
         actual_output=_task_completion_actual_output(assistant_output),
@@ -889,14 +879,19 @@ def _deterministic_tool_match(
         return _skipped("tool_correctness", "No expected tool list in gold case.")
     missing = [t for t in expected if t not in observed]
     passed = not missing
+    reason = (
+        "All expected tools observed."
+        if passed
+        else f"Missing tools: {', '.join(missing)}"
+    )
+    if not observed:
+        # An agent turn that made no tool calls is a scored failure, not an
+        # error — say so explicitly on every path (with or without DeepEval).
+        reason = f"No tool calls recorded for this run. {reason}".strip()
     return {
         "name": "tool_correctness",
         "pass": passed,
         "skipped": False,
         "score": 1.0 if passed else max(0.0, 1.0 - len(missing) / len(expected)),
-        "reason": (
-            "All expected tools observed."
-            if passed
-            else f"Missing tools: {', '.join(missing)}"
-        ),
+        "reason": reason,
     }
