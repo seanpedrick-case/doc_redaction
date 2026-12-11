@@ -342,3 +342,31 @@ def test_run_dir_workflow_incomplete(tmp_path):
     assert run_dir_workflow_incomplete(run_dir) is False
 
     assert run_dir_workflow_incomplete(tmp_path / "missing") is False
+
+
+def test_repeat_column_from_env_and_param(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_EVAL_DEEPEVAL_TRACING", "1")
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+    monkeypatch.delenv("BENCHMARK_REPEAT_INDEX", raising=False)
+
+    run_dir = tmp_path / "run_20261210_000000"
+    run_dir.mkdir()
+    summary = {"document_name": "doc.pdf", "overall_pass": True, "metrics": []}
+    (run_dir / "eval_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+    out = append_eval_run_summary_row(summary=summary, run_dir=run_dir, run_id="r1")
+    with out.open(encoding="utf-8", newline="") as handle:
+        row = list(csv.DictReader(handle))[0]
+    assert row["repeat"] == "1"
+
+    monkeypatch.setenv("BENCHMARK_REPEAT_INDEX", "3")
+    out = append_eval_run_summary_row(summary=summary, run_dir=run_dir, run_id="r2")
+    out2 = append_eval_run_summary_row(
+        summary=summary, run_dir=run_dir, run_id="r3", repeat=2
+    )
+    with out2.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows[1]["repeat"] == "3"  # env wins when no explicit param
+    assert rows[2]["repeat"] == "2"  # explicit param overrides env

@@ -561,3 +561,136 @@ def test_benchmark_run_summary_omits_skipped_n_columns(tmp_path):
     assert "gold_geometry_skipped" in header  # ratio kept
     assert not any(h.endswith("_skipped__n") for h in header)
     assert row["gold_geometry_skipped"] == "0.333333"
+
+
+def test_repeat_run_name():
+    from run_benchmark_suite import _repeat_run_name
+
+    assert _repeat_run_name("case_x", 1) == "case_x"
+    assert _repeat_run_name("case_x", 2) == "case_x_r2"
+    assert _repeat_run_name("case_x", 10) == "case_x_r10"
+
+
+def test_suite_summary_rows_group_and_filter_by_repeat(tmp_path):
+    from run_benchmark_suite import _suite_summary_rows
+
+    columns = _COLUMNS + ["repeat"]
+    csv_path = tmp_path / "eval_run_summary.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=columns)
+        writer.writeheader()
+        for rep, score in (("1", "0.5"), ("2", "1.0"), ("", "0.7")):
+            writer.writerow(
+                {
+                    "run_id": f"a_r{rep or 'x'}",
+                    "run_source": "benchmark_agent",
+                    "benchmark_suite_id": "s1",
+                    "overall_pass": "True",
+                    "gold_geometry_f1": score,
+                    "gold_geometry_skipped": "False",
+                    "repeat": rep,
+                }
+            )
+
+    rows = _suite_summary_rows(csv_path, "s1")
+    by_rep = {r["repeat"]: r for r in rows if r["metric"] == "gold_geometry_f1"}
+    # blank repeat column reads as 1 and merges with repeat "1"
+    assert set(by_rep) == {"1", "2"}
+    assert by_rep["1"]["n"] == 2 and by_rep["1"]["mean"] == 0.6
+    assert by_rep["2"]["n"] == 1 and by_rep["2"]["mean"] == 1.0
+
+    only2 = _suite_summary_rows(csv_path, "s1", repeat=2)
+    assert {r["metric"] for r in only2} == {
+        "gold_geometry_f1",
+        "gold_geometry_skipped",
+        "overall_pass",
+    }
+    assert all(r["repeat"] == "2" for r in only2)
+    f1 = next(r for r in only2 if r["metric"] == "gold_geometry_f1")
+    assert f1["n"] == 1 and f1["mean"] == 1.0
+
+
+def test_benchmark_run_summary_writes_one_row_per_repeat(tmp_path):
+    from run_benchmark_suite import append_benchmark_run_summary_csv
+
+    envelope = {
+        "benchmark_suite_id": "s1",
+        "git_commit": "abc1234",
+        "app_version": "2.11.0",
+        "started_at_utc": "2026-12-10T00:00:00Z",
+        "finished_at_utc": "2026-12-10T00:10:00Z",
+        "total_duration_s": 600.0,
+        "exit_code": 0,
+        "qa_any_fail": False,
+        "orchestrator": "pi",
+        "stack_overrides": {},
+        "cases": [
+            {
+                "case_id": "c1",
+                "repeat": rep,
+                "surfaces": {
+                    "agent": {"duration_s": 100.0 * rep, "run_dir": f"/tmp/r{rep}"}
+                },
+            }
+            for rep in (1, 2)
+        ],
+    }
+
+    def metric_rows(rep):
+        return [
+            {
+                "suite_id": "s1",
+                "surface": "benchmark_agent",
+                "repeat": str(rep),
+                "metric": "gold_geometry_f1",
+                "kind": "numeric",
+                "n": 1,
+                "mean": 0.5 * rep,
+                "std": 0.0,
+                "min": 0.5 * rep,
+                "max": 0.5 * rep,
+                "true_count": "",
+                "true_ratio": "",
+            },
+            {
+                "suite_id": "s1",
+                "surface": "ALL",
+                "repeat": "",
+                "metric": "suite_total_duration_s",
+                "kind": "duration",
+                "n": 1,
+                "mean": 600.0,
+                "std": 0.0,
+                "min": 600.0,
+                "max": 600.0,
+                "true_count": "",
+                "true_ratio": "",
+            },
+        ]
+
+    for rep in (1, 2):
+        append_benchmark_run_summary_csv(
+            "s1", tmp_path, metric_rows(rep), envelope=envelope, repeat=rep
+        )
+
+    with (tmp_path / "benchmark_run_summary.csv").open(
+        encoding="utf-8-sig", newline=""
+    ) as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 2
+    assert [r["repeat"] for r in rows] == ["1", "2"]
+    assert rows[0]["gold_geometry_f1"] == "0.5"
+    assert rows[1]["gold_geometry_f1"] == "1.0"
+    # per-repeat surface duration, not the whole-suite total
+    assert float(rows[0]["total_duration_s"]) == 100.0
+    assert float(rows[1]["total_duration_s"]) == 200.0
+    assert float(rows[0]["suite_total_duration_s"]) == 600.0
+
+
+def test_parser_repeat_flag_defaults_to_one():
+    from run_benchmark_suite import _build_parser
+
+    args = _build_parser().parse_args([])
+    assert args.repeat == 1
+    args = _build_parser().parse_args(["--repeat", "3"])
+    assert args.repeat == 3

@@ -46,6 +46,7 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "eval_turn_kind",
     "follow_up_steer_count",
     "run_source",
+    "repeat",
     "benchmark_suite_id",
     "git_commit",
     "app_version",
@@ -195,6 +196,9 @@ def _benchmark_csv_metadata() -> dict[str, str]:
     return {
         "benchmark_suite_id": (os.environ.get("BENCHMARK_SUITE_ID") or "").strip(),
         "git_commit": (os.environ.get("BENCHMARK_GIT_COMMIT") or "").strip(),
+        # 1-based repetition index when the benchmark runs each case --repeat N
+        # times; unset (older rows) reads as 1.
+        "repeat": (os.environ.get("BENCHMARK_REPEAT_INDEX") or "1").strip() or "1",
     }
 
 
@@ -668,6 +672,7 @@ def append_eval_run_summary_row(
     task_instructions: str = "",
     run_id: str | None = None,
     run_source: str = "agent_gradio",
+    repeat: int | None = None,
     csv_paths: list[Path] | None = None,
     extra_csv_paths: list[Path] | None = None,
     skip_enabled_check: bool = False,
@@ -734,6 +739,8 @@ def append_eval_run_summary_row(
     }
     _apply_run_stack_to_row(row, run_dir=run_dir)
     _fill_deterministic_tier_columns(row, run_dir=run_dir, metrics=metrics)
+    if repeat is not None:
+        row["repeat"] = str(int(repeat))
 
     if csv_paths is not None:
         paths = list(csv_paths)
@@ -798,6 +805,7 @@ def append_regression_run_row(
     orchestrator: str,
     run_source: str = "regression",
     deepeval_metrics: list[dict[str, Any]] | None = None,
+    repeat: int | None = None,
 ) -> Path | None:
     """Append one row after ``run_agent_regression`` (deterministic gates)."""
     if not agent_eval_run_summary_csv_enabled():
@@ -877,6 +885,7 @@ def append_regression_run_row(
             task_instructions=task,
             run_id=run_dir.name,
             run_source=run_source,
+            repeat=repeat,
         )
     finally:
         if prev_orch is None:
