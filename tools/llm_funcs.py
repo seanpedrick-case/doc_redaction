@@ -1430,8 +1430,11 @@ def send_request(
                 # print("Successful call to Claude model.")
                 break
             except Exception as e:
-                if isinstance(e, NonRetryableLLMError):
-                    # Configuration error (e.g. VLM-as-LLM requested but not loaded) — retrying cannot help
+                if isinstance(
+                    e, NonRetryableLLMError
+                ) or _is_non_retryable_bedrock_error(e):
+                    # Configuration/validation errors (e.g. maxTokens above the
+                    # model limit) — retrying cannot help
                     raise
                 # If fails, try again after X seconds in case there is a throttle limit
                 print(
@@ -2155,6 +2158,43 @@ def _bedrock_model_deprecates_temperature(model_choice: str) -> bool:
     return match is not None and int(match.group(1)) >= 5
 
 
+def _bedrock_model_max_output_tokens(model_choice: str) -> int | None:
+    """Per-model Converse ``maxTokens`` cap, or None when uncapped/unknown.
+
+    Amazon Nova models reject ``maxTokens`` above their limit with a
+    ValidationException (the service reports a 10,000-token maximum), so the
+    request must be clamped before sending. Override the Nova cap with
+    ``AWS_BEDROCK_NOVA_MAX_OUTPUT_TOKENS``.
+    """
+    if not model_choice:
+        return None
+    name = model_choice.lower()
+    if "nova" in name and "amazon" in name:
+        try:
+            return int(os.environ.get("AWS_BEDROCK_NOVA_MAX_OUTPUT_TOKENS") or 10000)
+        except ValueError:
+            return 10000
+    return None
+
+
+def _is_non_retryable_bedrock_error(exc: Exception) -> bool:
+    """True for Bedrock ClientErrors that retrying can never fix (validation,
+    access, model-not-found) — e.g. maxTokens above the model's limit."""
+    try:
+        from botocore.exceptions import ClientError
+    except ImportError:
+        return False
+    if not isinstance(exc, ClientError):
+        return False
+    code = (exc.response.get("Error") or {}).get("Code", "")
+    return code in {
+        "ValidationException",
+        "AccessDeniedException",
+        "ResourceNotFoundException",
+        "ModelNotReadyException",
+    }
+
+
 def call_aws_bedrock(
     prompt: str,
     system_prompt: str,
@@ -2180,6 +2220,17 @@ def call_aws_bedrock(
 
     The function constructs the request configuration, invokes the model, extracts the response text, and returns a ResponseObject containing the text and metadata.
     """
+
+    # Clamp maxTokens to the model's Converse limit: exceeding it is a
+    # ValidationException that no retry can fix (e.g. Amazon Nova caps at
+    # 10,000 tokens while LLM_MAX_NEW_TOKENS may be higher).
+    model_cap = _bedrock_model_max_output_tokens(model_choice)
+    if model_cap is not None and max_tokens > model_cap:
+        print(
+            f"Clamping maxTokens for {model_choice} from {max_tokens} to {model_cap} "
+            f"(model limit; override with AWS_BEDROCK_NOVA_MAX_OUTPUT_TOKENS)."
+        )
+        max_tokens = model_cap
 
     inference_config = {
         "maxTokens": max_tokens,
@@ -2268,6 +2319,12 @@ def call_aws_bedrock(
 
         except Exception as e:
             last_error = e
+            if _is_non_retryable_bedrock_error(e):
+                # Validation/access errors (e.g. maxTokens above the model limit,
+                # input too long) can never succeed on retry — fail fast.
+                raise RuntimeError(
+                    f"Bedrock converse rejected the request (non-retryable): {e}"
+                ) from e
             if attempt < max_retries:
                 print(
                     f"Bedrock converse API attempt {attempt}/{max_retries} failed: {e}. "

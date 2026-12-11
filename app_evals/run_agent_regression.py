@@ -110,9 +110,12 @@ def discover_artifacts(search_root: Path) -> dict[str, Path | None]:
         return max(files, key=lambda p: p.stat().st_mtime)
 
     return {
-        "review_csv": newest("*_review_file.csv"),
+        # Page-ranged runs suffix the name (``*_review_file_1_1.csv``), so match
+        # the stem, not the exact suffix — otherwise geometry compare sees the
+        # review CSV as missing and is skipped.
+        "review_csv": newest("*_review_file*.csv"),
         "ocr_words_csv": newest("*ocr_results_with_words*.csv"),
-        "redacted_pdf": newest("*_redacted.pdf"),
+        "redacted_pdf": newest("*_redacted*.pdf"),
     }
 
 

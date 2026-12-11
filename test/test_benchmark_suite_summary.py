@@ -694,3 +694,55 @@ def test_parser_repeat_flag_defaults_to_one():
     assert args.repeat == 1
     args = _build_parser().parse_args(["--repeat", "3"])
     assert args.repeat == 3
+
+
+def test_export_pii_llm_model_env_sets_both_bedrock_vars(monkeypatch):
+    from run_benchmark_suite import _export_pii_llm_model_env, _restore_env
+
+    monkeypatch.setenv("CLOUD_LLM_PII_MODEL_CHOICE", "amazon.nova-pro-v1:0")
+    monkeypatch.delenv("CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE", raising=False)
+    prev = _export_pii_llm_model_env("anthropic.claude-sonnet-5")
+    import os
+
+    assert os.environ["CLOUD_LLM_PII_MODEL_CHOICE"] == "anthropic.claude-sonnet-5"
+    assert (
+        os.environ["CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE"]
+        == "anthropic.claude-sonnet-5"
+    )
+    assert prev["CLOUD_LLM_PII_MODEL_CHOICE"] == "amazon.nova-pro-v1:0"
+    assert prev["CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE"] is None
+    _restore_env(prev)
+    assert os.environ["CLOUD_LLM_PII_MODEL_CHOICE"] == "amazon.nova-pro-v1:0"
+    assert "CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE" not in os.environ
+
+
+def test_export_vlm_model_env_and_route_guard(monkeypatch):
+    import os
+
+    from benchmark_stack import BenchmarkStackOverrides
+    from run_benchmark_suite import (
+        _export_vlm_model_env,
+        _inference_server_ocr_route,
+        _restore_env,
+    )
+
+    monkeypatch.setenv("CLOUD_VLM_MODEL_CHOICE", "amazon.nova-pro-v1:0")
+    prev = _export_vlm_model_env("anthropic.claude-sonnet-5")
+    assert os.environ["CLOUD_VLM_MODEL_CHOICE"] == "anthropic.claude-sonnet-5"
+    _restore_env(prev)
+    assert os.environ["CLOUD_VLM_MODEL_CHOICE"] == "amazon.nova-pro-v1:0"
+
+    cloud = BenchmarkStackOverrides(
+        text_extraction_method="AWS Textract",
+        pii_identification_method="AWS Comprehend",
+        chosen_local_ocr_model="",
+        chosen_ocr_model="amazon.nova-pro-v1:0",
+    )
+    assert _inference_server_ocr_route(cloud) is False
+    infer = BenchmarkStackOverrides(
+        text_extraction_method="Local OCR model - PDFs without selectable text",
+        pii_identification_method="Local",
+        chosen_local_ocr_model="hybrid-paddle-inference-server",
+        chosen_ocr_model="unsloth/Qwen3.8-27B-GGUF",
+    )
+    assert _inference_server_ocr_route(infer) is True

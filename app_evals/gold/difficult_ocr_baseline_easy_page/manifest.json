@@ -14,5 +14,6 @@
   "text_extraction_only": true,
   "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
   "input_pdf_sha256": "0db46a784d7aaafb8d02acf8686523dd376400117d07926a5dcb51ceb69e3236",
-  "instructions_sha256": "647370d02892b175f7c08aee8f4b8ffb5abc94ff9b71885ca104f99a9b2b7823"
+  "instructions_sha256": "647370d02892b175f7c08aee8f4b8ffb5abc94ff9b71885ca104f99a9b2b7823",
+  "page_slice": true
 }
