@@ -12,6 +12,10 @@ python app_evals/run_benchmark_suite.py --surfaces agent --orchestrator langgrap
 # AgentCore harness (main app; requires AGENTCORE_HARNESS_ARN + APP_EVAL)
 python app_evals/run_benchmark_suite.py --surfaces harness --case example_emails_to_professor_agentic
 
+# Repeat every case 3 times (each repetition gets its own run dir and its own
+# rows in eval_run_summary.csv / benchmark_run_summary.csv via the repeat column):
+python app_evals/run_benchmark_suite.py --surfaces agent --orchestrator pi --repeat 3
+
 # --- Common model/orchestrator combinations (flags apply to ALL gold cases;   ---
 # --- flag > BENCHMARK_* env > app/agent env var > config env file > gold)      ---
 

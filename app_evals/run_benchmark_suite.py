@@ -758,12 +758,18 @@ def _apply_per_case_pii_method(
     return replace(settings, pii_identification_method=method)
 
 
+def _repeat_run_name(case_name: str, repeat_index: int) -> str:
+    """Run-dir name for one repetition: unchanged for the first, ``_r<N>`` after."""
+    return case_name if repeat_index <= 1 else f"{case_name}_r{repeat_index}"
+
+
 def _run_main_surface(
     case_dir: Path,
     suite_id: str,
     runs_root: Path,
     overrides: BenchmarkStackOverrides | None = None,
     pii_method_by_case: dict[str, str] | None = None,
+    repeat_index: int = 1,
 ) -> dict[str, Any]:
     """Redact via CLI then score with app post-run eval."""
     readiness = case_readiness(case_dir)
@@ -790,7 +796,7 @@ def _run_main_surface(
     )
     settings = _apply_per_case_pii_method(settings, case_dir.name, pii_method_by_case)
     pdf_path = resolve_gold_case_pdf(case_dir)
-    out_dir = runs_root / "main" / case_dir.name
+    out_dir = runs_root / "main" / _repeat_run_name(case_dir.name, repeat_index)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     direct = _settings_to_cli_args(settings, pdf_path=pdf_path, output_dir=out_dir)
@@ -911,6 +917,7 @@ def _run_agent_surface(
     suite_id: str,
     runs_root: Path,
     overrides: BenchmarkStackOverrides | None = None,
+    repeat_index: int = 1,
 ) -> dict[str, Any]:
     readiness = case_readiness(case_dir)
     record: dict[str, Any] = {
@@ -929,7 +936,7 @@ def _run_agent_surface(
         )
         return record
 
-    run_dir = runs_root / "agent" / case_dir.name
+    run_dir = runs_root / "agent" / _repeat_run_name(case_dir.name, repeat_index)
     # The agent surface does not read the main-surface CLI flags by itself: map them
     # to agent-side values, inject them into the task prompt, and pin the remote
     # /doc_redact call via AGENT_PIN_* so every redaction app call uses them.
@@ -1022,10 +1029,17 @@ def _run_agent_surface(
     if not summary_path.is_file():
         policy = gates.policy_gate or {}
         pass_strict = policy.get("pass_strict")
+        workflow_incomplete = False
+        try:
+            from eval_run_summary_csv import run_dir_workflow_incomplete
+
+            workflow_incomplete = run_dir_workflow_incomplete(out_dir)
+        except Exception:
+            workflow_incomplete = False
         summary = {
             "document_name": case_dir.name,
             "gold_case": str(case_dir.resolve()),
-            "workflow_incomplete": False,
+            "workflow_incomplete": workflow_incomplete,
             "overall_pass": gates.exit_code == 0 and bool(pass_strict),
             "metrics": deepeval_metrics or [],
         }
@@ -1155,6 +1169,7 @@ def _run_harness_surface(
     suite_id: str,
     runs_root: Path,
     overrides: BenchmarkStackOverrides | None = None,
+    repeat_index: int = 1,
 ) -> dict[str, Any]:
     """Main-app Bedrock AgentCore harness (inline tools), same eval stack as Gradio agentic redact."""
     readiness = case_readiness(case_dir)
@@ -1200,7 +1215,7 @@ def _run_harness_surface(
         return record
 
     defaults = _harness_defaults_from_gold(case_dir, overrides)
-    out_root = runs_root / "harness" / case_dir.name
+    out_root = runs_root / "harness" / _repeat_run_name(case_dir.name, repeat_index)
     out_root.mkdir(parents=True, exist_ok=True)
 
     session_hash = f"bench_{suite_id}_{readiness.case_id}".replace(" ", "_")[:48]
@@ -1349,6 +1364,7 @@ _SUITE_SUMMARY_METRIC_COLUMNS: tuple[str, ...] = (
 _SUITE_SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "suite_id",
     "surface",
+    "repeat",
     "metric",
     "kind",
     "n",
@@ -1371,12 +1387,29 @@ def _parse_bool(value: str) -> bool | None:
     return None
 
 
-def _suite_summary_rows(summary_csv_path: Path, suite_id: str) -> list[dict[str, Any]]:
+def _parse_skip_flag(value: str | None) -> bool:
+    """Truthy check for ``*_skipped`` columns that also tolerates the "1.0"/"0.0"
+    floats written by older writers (unlike ``_parse_bool``, which must leave
+    numeric metric values like "1.0" alone)."""
+    if _parse_bool(value or "") is True:
+        return True
+    try:
+        return float((value or "").strip()) == 1.0
+    except ValueError:
+        return False
+
+
+def _suite_summary_rows(
+    summary_csv_path: Path, suite_id: str, repeat: int | None = None
+) -> list[dict[str, Any]]:
     """Aggregate per-metric stats across all task runs of one benchmark suite.
 
     Numeric metrics get n/mean/std/min/max; true/false metrics get
     true_count and true_ratio over the total number of tasks in the suite.
-    Rows are grouped by surface (``run_source`` in eval_run_summary.csv).
+    Rows are grouped by surface (``run_source`` in eval_run_summary.csv) and
+    repetition (``repeat`` column, blank = 1) so ``--repeat N`` runs show up as
+    separate per-repeat aggregates. Pass ``repeat`` to keep only that
+    repetition's rows.
     """
     if not summary_csv_path.is_file():
         return []
@@ -1386,16 +1419,36 @@ def _suite_summary_rows(summary_csv_path: Path, suite_id: str) -> list[dict[str,
             for r in csv.DictReader(fh)
             if (r.get("benchmark_suite_id") or "").strip() == suite_id
         ]
-    by_surface: dict[str, list[dict[str, str]]] = {}
+    if repeat is not None:
+        rows = [r for r in rows if (r.get("repeat") or "1").strip() == str(repeat)]
+    by_surface: dict[tuple[str, str], list[dict[str, str]]] = {}
     for r in rows:
         surface = (r.get("run_source") or "unknown").strip() or "unknown"
-        by_surface.setdefault(surface, []).append(r)
+        rep = (r.get("repeat") or "1").strip() or "1"
+        by_surface.setdefault((surface, rep), []).append(r)
 
     out: list[dict[str, Any]] = []
-    for surface in sorted(by_surface):
-        surface_rows = by_surface[surface]
+    for surface, rep in sorted(by_surface):
+        surface_rows = by_surface[(surface, rep)]
         for metric in _SUITE_SUMMARY_METRIC_COLUMNS:
-            values = [(r.get(metric) or "").strip() for r in surface_rows]
+            # Rows whose skipped flag is truthy are excluded, so the per-metric
+            # n reflects only scored tasks (n < task count means some tasks were
+            # skipped for that metric). The flag column is <metric>_skipped, or
+            # <base>_skipped for suffixed metrics (gold_geometry_f1 ->
+            # gold_geometry_skipped, ocr_gold_f1 -> ocr_gold_skipped, ...).
+            skip_col = f"{metric}_skipped"
+            if not surface_rows or skip_col not in surface_rows[0]:
+                base = metric
+                for suffix in ("_f1", "_recall", "_precision", "_score", "_pass"):
+                    if base.endswith(suffix):
+                        base = base[: -len(suffix)]
+                        break
+                skip_col = f"{base}_skipped"
+            values = [
+                (r.get(metric) or "").strip()
+                for r in surface_rows
+                if not _parse_skip_flag(r.get(skip_col))
+            ]
             values = [v for v in values if v != ""]
             if not values:
                 continue
@@ -1406,6 +1459,7 @@ def _suite_summary_rows(summary_csv_path: Path, suite_id: str) -> list[dict[str,
                     {
                         "suite_id": suite_id,
                         "surface": surface,
+                        "repeat": rep,
                         "metric": metric,
                         "kind": "bool",
                         "n": len(values),
@@ -1434,6 +1488,7 @@ def _suite_summary_rows(summary_csv_path: Path, suite_id: str) -> list[dict[str,
                 {
                     "suite_id": suite_id,
                     "surface": surface,
+                    "repeat": rep,
                     "metric": metric,
                     "kind": "numeric",
                     "n": len(nums),
@@ -1473,23 +1528,24 @@ def _deepeval_duration_for_record(rec: dict[str, Any]) -> float:
 def _suite_timing_rows(envelope: dict[str, Any]) -> list[dict[str, Any]]:
     """Per-surface task durations and DeepEval judge time, plus the suite total."""
     suite_id = str(envelope.get("benchmark_suite_id") or "")
-    durations: dict[str, list[float]] = {}
-    judge: dict[str, list[float]] = {}
+    durations: dict[tuple[str, str], list[float]] = {}
+    judge: dict[tuple[str, str], list[float]] = {}
     for case in envelope.get("cases") or []:
+        rep = str(case.get("repeat") or 1)
         for surface, rec in (case.get("surfaces") or {}).items():
             if not isinstance(rec, dict):
                 continue
             d = rec.get("duration_s")
             if isinstance(d, (int, float)):
-                durations.setdefault(str(surface), []).append(float(d))
+                durations.setdefault((str(surface), rep), []).append(float(d))
             jd = _deepeval_duration_for_record(rec)
             if jd > 0:
-                judge.setdefault(str(surface), []).append(jd)
+                judge.setdefault((str(surface), rep), []).append(jd)
     rows: list[dict[str, Any]] = []
-    for surface in sorted(set(durations) | set(judge)):
+    for surface, rep in sorted(set(durations) | set(judge)):
         for metric, values in (
-            ("task_duration_s", durations.get(surface, [])),
-            ("deepeval_judge_duration_s", judge.get(surface, [])),
+            ("task_duration_s", durations.get((surface, rep), [])),
+            ("deepeval_judge_duration_s", judge.get((surface, rep), [])),
         ):
             if not values:
                 continue
@@ -1499,6 +1555,7 @@ def _suite_timing_rows(envelope: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "suite_id": suite_id,
                     "surface": surface,
+                    "repeat": rep,
                     "metric": metric,
                     "kind": "duration",
                     "n": len(values),
@@ -1516,6 +1573,7 @@ def _suite_timing_rows(envelope: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "suite_id": suite_id,
                 "surface": "ALL",
+                "repeat": "",
                 "metric": "suite_total_duration_s",
                 "kind": "duration",
                 "n": 1,
@@ -1531,19 +1589,31 @@ def _suite_timing_rows(envelope: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _suite_metric_rows(
-    suite_id: str, outputs_dir: Path, envelope: dict[str, Any] | None = None
+    suite_id: str,
+    outputs_dir: Path,
+    envelope: dict[str, Any] | None = None,
+    repeat: int | None = None,
 ) -> list[dict[str, Any]]:
     """Aggregated metric rows for one suite: per-metric stats from
-    eval_run_summary.csv plus per-surface duration rows from the envelope."""
+    eval_run_summary.csv plus per-surface duration rows from the envelope.
+    Pass ``repeat`` to aggregate only that repetition's rows."""
     try:
         from eval_run_summary_csv import default_summary_csv_path
 
         summary_csv = default_summary_csv_path()
     except Exception:
         summary_csv = outputs_dir / "eval_run_summary.csv"
-    rows = _suite_summary_rows(summary_csv, suite_id)
+    rows = _suite_summary_rows(summary_csv, suite_id, repeat=repeat)
     if envelope is not None:
-        rows.extend(_suite_timing_rows(envelope))
+        timing = _suite_timing_rows(envelope)
+        if repeat is not None:
+            timing = [
+                r
+                for r in timing
+                if (r.get("surface") or "") == "ALL"
+                or (r.get("repeat") or "1") == str(repeat)
+            ]
+        rows.extend(timing)
     return rows
 
 
@@ -1584,6 +1654,7 @@ _BENCHMARK_RUN_SUMMARY_BASE_COLUMNS: tuple[str, ...] = (
     "git_commit",
     "app_version",
     "surface",
+    "repeat",
     "started_at_utc",
     "finished_at_utc",
     "total_duration_s",
@@ -1598,6 +1669,9 @@ _BENCHMARK_RUN_SUMMARY_BASE_COLUMNS: tuple[str, ...] = (
     "pii_method_by_case",
     "doc_redaction_gradio_url",
     "suite_total_duration_s",
+    "pass_threshold_gold_f1",
+    "pass_threshold_ocr_f1",
+    "pass_threshold_gold_iou",
 )
 
 
@@ -1622,6 +1696,23 @@ def _benchmark_run_summary_base_row(
 ) -> dict[str, Any]:
     env = envelope or {}
     overrides = env.get("stack_overrides") or {}
+    try:
+        from eval_run_summary_csv import _pass_threshold_columns
+
+        thresholds = _pass_threshold_columns()
+    except Exception:
+        thresholds = {
+            "pass_threshold_gold_f1": (
+                os.environ.get("AGENT_EVAL_MIN_GOLD_F1") or ""
+            ).strip(),
+            "pass_threshold_ocr_f1": (
+                os.environ.get("AGENT_EVAL_MIN_OCR_F1") or ""
+            ).strip(),
+            "pass_threshold_gold_iou": (
+                os.environ.get("AGENT_EVAL_GOLD_IOU_THRESHOLD") or ""
+            ).strip()
+            or "0.85",
+        }
     return {
         "benchmark_suite_id": suite_id,
         "git_commit": env.get("git_commit") or "",
@@ -1641,6 +1732,7 @@ def _benchmark_run_summary_base_row(
         "chosen_ocr_model": overrides.get("chosen_ocr_model") or "",
         "pii_method_by_case": json.dumps(env.get("pii_method_by_case") or {}),
         "doc_redaction_gradio_url": env.get("doc_redaction_gradio_url") or "",
+        **thresholds,
     }
 
 
@@ -1649,16 +1741,38 @@ def append_benchmark_run_summary_csv(
     outputs_dir: Path,
     rows: list[dict[str, Any]],
     envelope: dict[str, Any] | None = None,
+    repeat: int = 1,
 ) -> Path:
     """Append one wide row per surface to ``benchmark_run_summary.csv``.
 
-    Each row carries the suite's config (OCR/PII overrides, orchestrator, …) plus
-    every aggregated metric as ``<metric>`` (mean for numeric/duration, true_ratio
-    for bool) and ``<metric>__n``, so benchmark runs with different settings can be
-    compared across runs the same way ``eval_run_summary.csv`` compares single runs.
+    Each row carries the suite's config (OCR/PII overrides, orchestrator on
+    agent/harness rows only, …) plus every aggregated metric as ``<metric>``
+    (mean for numeric/duration, true_ratio for bool) and ``<metric>__n``, so
+    benchmark runs with different settings can be compared across runs the same
+    way ``eval_run_summary.csv`` compares single runs. ``total_duration_s`` on a
+    surface row is that surface's summed case time; ``suite_total_duration_s``
+    keeps the whole-suite wall time. With ``--repeat N`` the suite calls this
+    once per repetition (``repeat`` is the 1-based index on the row) so each
+    repetition lands on its own row.
     """
     dest = outputs_dir / "benchmark_run_summary.csv"
     base = _benchmark_run_summary_base_row(suite_id, envelope)
+    base["repeat"] = str(int(repeat))
+
+    # Sum per-case durations per surface from the envelope so each surface row
+    # can carry its own total_duration_s instead of the duplicated suite total.
+    # With --repeat N, each call covers one repetition only.
+    surface_durations: dict[str, float] = {}
+    for case in (envelope or {}).get("cases") or []:
+        if str(case.get("repeat") or 1) != str(int(repeat)):
+            continue
+        for surf, rec in (case.get("surfaces") or {}).items():
+            if isinstance(rec, dict) and isinstance(
+                rec.get("duration_s"), (int, float)
+            ):
+                surface_durations[str(surf)] = surface_durations.get(
+                    str(surf), 0.0
+                ) + float(rec["duration_s"])
 
     # Suite-level row (surface "ALL") first, so its value lands on every row.
     for row in rows:
@@ -1678,11 +1792,25 @@ def append_benchmark_run_summary_csv(
             continue
         out = per_surface.setdefault(surface, dict(base))
         out["surface"] = surface
+        if surface not in ("agent", "harness"):
+            # The orchestrator only drives the agentic surfaces; blank it on
+            # main rows so it cannot be misread as a main-app setting.
+            out["orchestrator"] = ""
+        # Per-surface wall time: the base row's total_duration_s is the whole
+        # suite, which would otherwise be duplicated identically on every
+        # surface row of the same suite. suite_total_duration_s keeps the
+        # suite-level figure.
+        if surface in surface_durations:
+            out["total_duration_s"] = round(surface_durations[surface], 3)
         out.setdefault("app_version", row.get("app_version") or base["app_version"])
         if not metric:
             continue
         out[metric] = "" if value is None else value
-        out[f"{metric}__n"] = row.get("n") or ""
+        # The skipped ratio column already conveys how many tasks were skipped
+        # (and n is the surface's task count for every metric), so don't emit
+        # a separate <metric>_skipped__n column.
+        if not metric.endswith("_skipped"):
+            out[f"{metric}__n"] = row.get("n") or ""
 
     fieldnames = list(_BENCHMARK_RUN_SUMMARY_BASE_COLUMNS)
     for out in per_surface.values():
@@ -1697,12 +1825,17 @@ def append_benchmark_run_summary_csv(
             reader = csv.DictReader(fh)
             existing_header = list(reader.fieldnames or [])
             existing_rows = list(reader)
-        # Union the header so older files gain newly introduced metric columns.
-        if existing_header and any(k not in existing_header for k in fieldnames):
-            fieldnames = existing_header + [
-                k for k in fieldnames if k not in existing_header
-            ]
-            rewrite = True
+        # Always write against the existing header order (plus any newly
+        # introduced metric columns). The metric set per run depends on which
+        # surfaces ran, so a fresh ``fieldnames`` can order the same columns
+        # differently from the on-disk header; appending in that order would
+        # silently shift every value into the wrong column. Rewrite only when
+        # the header actually gains columns.
+        if existing_header:
+            new_keys = [k for k in fieldnames if k not in existing_header]
+            fieldnames = existing_header + new_keys
+            if new_keys:
+                rewrite = True
 
     with dest.open("w" if rewrite else "a", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
@@ -1791,6 +1924,7 @@ def run_benchmark_suite(
     case_filter: str | None,
     stack_overrides: BenchmarkStackOverrides | None = None,
     pii_method_by_case: dict[str, str] | None = None,
+    repeat: int = 1,
 ) -> tuple[dict[str, Any], int]:
     _apply_agent_env_for_agentic_surfaces(surfaces)
     # After agent.env is applied: if the judge's preferred DEEPEVAL_OPENAI_BASE_URL is
@@ -1832,8 +1966,10 @@ def run_benchmark_suite(
         for c in cases
         if any(_surface_applies(case_readiness(c), s) for s in surfaces)
     ]
+    repeat = max(1, int(repeat))
     print(
-        f"[{suite_id}] {len(cases)} case(s) selected for surfaces {sorted(surfaces)}",
+        f"[{suite_id}] {len(cases)} case(s) selected for surfaces {sorted(surfaces)}"
+        + (f" x {repeat} repeat(s)" if repeat > 1 else ""),
         flush=True,
     )
     if case_filter and not cases:
@@ -1858,6 +1994,7 @@ def run_benchmark_suite(
         "orchestrator": orchestrator,
         "stack_overrides": asdict(stack_overrides) if stack_overrides else {},
         "pii_method_by_case": dict(pii_method_by_case or {}),
+        "repeat": repeat,
         "doc_redaction_gradio_url": (
             os.environ.get("DOC_REDACTION_GRADIO_URL") or ""
         ).strip()
@@ -1888,11 +2025,16 @@ def run_benchmark_suite(
     max_technical = 0
     any_qa_fail = False
     suite_start = time.perf_counter()
-    for case_idx, case_dir in enumerate(cases, 1):
+    # Each (case, repeat) pair is one work item with its own run dir and its
+    # own rows in eval_run_summary.csv / benchmark_run_summary.csv.
+    work = [(c, rep) for c in cases for rep in range(1, repeat + 1)]
+    prev_repeat_env = os.environ.get("BENCHMARK_REPEAT_INDEX")
+    for case_idx, (case_dir, rep) in enumerate(work, 1):
         readiness = case_readiness(case_dir)
         case_report: dict[str, Any] = {
             "case_id": readiness.case_id,
             "case_dir": str(case_dir),
+            "repeat": rep,
             "surfaces": {},
         }
         applicable = [
@@ -1900,72 +2042,86 @@ def run_benchmark_suite(
             for s in ("agent", "main", "harness")
             if s in surfaces and _surface_applies(readiness, s)
         ]
+        rep_label = f" repeat {rep}/{repeat}" if repeat > 1 else ""
         print(
-            f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} "
+            f"[{suite_id}] case {case_idx}/{len(work)}:{rep_label} {case_report['case_id']} "
             f"— running surfaces {applicable}",
             flush=True,
         )
-        if "agent" in surfaces:
-            t0 = time.perf_counter()
-            agent_rec = _run_agent_surface(
-                case_dir,
-                orchestrator=orchestrator,
-                provider=provider,
-                model=model,
-                timeout_s=timeout_s,
-                suite_id=suite_id,
-                runs_root=runs_root,
-                overrides=stack_overrides,
-            )
-            agent_rec["duration_s"] = round(time.perf_counter() - t0, 3)
-            case_report["surfaces"]["agent"] = agent_rec
-            max_technical, any_qa_fail = _accumulate_surface_outcome(
-                agent_rec, max_technical, any_qa_fail
-            )
-            print(
-                f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} "
-                f"agent {'skipped' if agent_rec.get('skipped') else 'done'} "
-                f"in {agent_rec['duration_s']}s ({_surface_outcome_text(agent_rec)})",
-                flush=True,
-            )
+        os.environ["BENCHMARK_REPEAT_INDEX"] = str(rep)
+        try:
+            if "agent" in surfaces:
+                t0 = time.perf_counter()
+                agent_rec = _run_agent_surface(
+                    case_dir,
+                    orchestrator=orchestrator,
+                    provider=provider,
+                    model=model,
+                    timeout_s=timeout_s,
+                    suite_id=suite_id,
+                    runs_root=runs_root,
+                    overrides=stack_overrides,
+                    repeat_index=rep,
+                )
+                agent_rec["duration_s"] = round(time.perf_counter() - t0, 3)
+                case_report["surfaces"]["agent"] = agent_rec
+                max_technical, any_qa_fail = _accumulate_surface_outcome(
+                    agent_rec, max_technical, any_qa_fail
+                )
+                print(
+                    f"[{suite_id}] case {case_idx}/{len(work)}:{rep_label} {case_report['case_id']} "
+                    f"agent {'skipped' if agent_rec.get('skipped') else 'done'} "
+                    f"in {agent_rec['duration_s']}s ({_surface_outcome_text(agent_rec)})",
+                    flush=True,
+                )
 
-        if "main" in surfaces:
-            t0 = time.perf_counter()
-            main_rec = _run_main_surface(
-                case_dir, suite_id, runs_root, stack_overrides, pii_method_by_case
-            )
-            main_rec["duration_s"] = round(time.perf_counter() - t0, 3)
-            case_report["surfaces"]["main"] = main_rec
-            max_technical, any_qa_fail = _accumulate_surface_outcome(
-                main_rec, max_technical, any_qa_fail
-            )
-            print(
-                f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} "
-                f"main {'skipped' if main_rec.get('skipped') else 'done'} "
-                f"in {main_rec['duration_s']}s ({_surface_outcome_text(main_rec)})",
-                flush=True,
-            )
+            if "main" in surfaces:
+                t0 = time.perf_counter()
+                main_rec = _run_main_surface(
+                    case_dir,
+                    suite_id,
+                    runs_root,
+                    stack_overrides,
+                    pii_method_by_case,
+                    repeat_index=rep,
+                )
+                main_rec["duration_s"] = round(time.perf_counter() - t0, 3)
+                case_report["surfaces"]["main"] = main_rec
+                max_technical, any_qa_fail = _accumulate_surface_outcome(
+                    main_rec, max_technical, any_qa_fail
+                )
+                print(
+                    f"[{suite_id}] case {case_idx}/{len(work)}:{rep_label} {case_report['case_id']} "
+                    f"main {'skipped' if main_rec.get('skipped') else 'done'} "
+                    f"in {main_rec['duration_s']}s ({_surface_outcome_text(main_rec)})",
+                    flush=True,
+                )
 
-        if "harness" in surfaces:
-            t0 = time.perf_counter()
-            harness_rec = _run_harness_surface(
-                case_dir, suite_id, runs_root, stack_overrides
-            )
-            harness_rec["duration_s"] = round(time.perf_counter() - t0, 3)
-            case_report["surfaces"]["harness"] = harness_rec
-            max_technical, any_qa_fail = _accumulate_surface_outcome(
-                harness_rec, max_technical, any_qa_fail
-            )
-            print(
-                f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} "
-                f"harness {'skipped' if harness_rec.get('skipped') else 'done'} "
-                f"in {harness_rec['duration_s']}s ({_surface_outcome_text(harness_rec)})",
-                flush=True,
-            )
+            if "harness" in surfaces:
+                t0 = time.perf_counter()
+                harness_rec = _run_harness_surface(
+                    case_dir, suite_id, runs_root, stack_overrides, repeat_index=rep
+                )
+                harness_rec["duration_s"] = round(time.perf_counter() - t0, 3)
+                case_report["surfaces"]["harness"] = harness_rec
+                max_technical, any_qa_fail = _accumulate_surface_outcome(
+                    harness_rec, max_technical, any_qa_fail
+                )
+                print(
+                    f"[{suite_id}] case {case_idx}/{len(work)}:{rep_label} {case_report['case_id']} "
+                    f"harness {'skipped' if harness_rec.get('skipped') else 'done'} "
+                    f"in {harness_rec['duration_s']}s ({_surface_outcome_text(harness_rec)})",
+                    flush=True,
+                )
+        finally:
+            if prev_repeat_env is None:
+                os.environ.pop("BENCHMARK_REPEAT_INDEX", None)
+            else:
+                os.environ["BENCHMARK_REPEAT_INDEX"] = prev_repeat_env
 
         envelope["cases"].append(case_report)
         print(
-            f"[{suite_id}] case {case_idx}/{len(cases)}: {case_report['case_id']} finished",
+            f"[{suite_id}] case {case_idx}/{len(work)}:{rep_label} {case_report['case_id']} finished",
             flush=True,
         )
 
@@ -1983,17 +2139,26 @@ def run_benchmark_suite(
     out_json = outputs_dir / f"{suite_id}.json"
     envelope["report_path"] = str(out_json)
     try:
+        # The per-suite summary CSV aggregates all repetitions (each metric row
+        # is tagged with its ``repeat`` index); the wide benchmark_run_summary
+        # gets one row per surface per repetition.
         summary_rows = _suite_metric_rows(suite_id, outputs_dir, envelope)
         envelope["summary_csv_path"] = str(
             write_suite_summary_csv(
                 suite_id, outputs_dir, envelope=envelope, rows=summary_rows
             )
         )
-        envelope["benchmark_run_summary_csv_path"] = str(
-            append_benchmark_run_summary_csv(
-                suite_id, outputs_dir, summary_rows, envelope=envelope
+        wide_path: Path | None = None
+        for rep in range(1, repeat + 1):
+            wide_path = append_benchmark_run_summary_csv(
+                suite_id,
+                outputs_dir,
+                _suite_metric_rows(suite_id, outputs_dir, envelope, repeat=rep),
+                envelope=envelope,
+                repeat=rep,
             )
-        )
+        if wide_path is not None:
+            envelope["benchmark_run_summary_csv_path"] = str(wide_path)
     except Exception as exc:
         # Aggregation is best-effort: never fail the suite over the summary CSV.
         print(f"Warning: could not write suite summary CSV: {exc}")
@@ -2234,6 +2399,16 @@ def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
         "(default: $BENCHMARK_APP_CONFIG_PATH / $APP_CONFIG_PATH).",
     )
     p.add_argument("--timeout-s", type=float, default=3600.0)
+    p.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Repeat every case run N times (default: 1). Each repetition gets "
+        "its own run dir and its own rows in eval_run_summary.csv and "
+        "benchmark_run_summary.csv (``repeat`` column), so run-to-run variance "
+        "is visible per case.",
+    )
     p.add_argument("--suite-id", default=None, help="Override benchmark suite id.")
     p.add_argument(
         "--case", dest="case_filter", help="Run a single case id / folder name."
@@ -2281,6 +2456,9 @@ def main(argv: list[str] | None = None) -> int:
     # defaults (e.g. AGENT_LLAMA_BASE_URL) that would then be fail-fast validated.
     include_agent_env = bool({"agent", "harness"} & surfaces_early)
     args = _build_parser(include_agent_env=include_agent_env).parse_args(argv)
+    if args.repeat < 1:
+        print("--repeat must be >= 1", file=sys.stderr)
+        return 2
     gold_root = (args.gold_root or default_gold_root()).resolve()
 
     if args.audit_only:
@@ -2372,6 +2550,13 @@ def main(argv: list[str] | None = None) -> int:
             pii_llm_model=args.pii_llm_model,
             ocr_method_explicit="--ocr-method" in explicit_flags,
             local_ocr_model_explicit="--chosen-local-ocr-model" in explicit_flags,
+            chosen_ocr_model_explicit="--chosen-ocr-model" in explicit_flags,
+            pii_llm_model_explicit="--pii-llm-model" in explicit_flags,
+            inference_server_vlm_model=(
+                (args.model or "").strip()
+                or (os.environ.get("DEFAULT_INFERENCE_SERVER_VLM_MODEL") or "").strip()
+                or None
+            ),
         )
         envelope, code = run_benchmark_suite(
             gold_root=gold_root,
@@ -2386,6 +2571,7 @@ def main(argv: list[str] | None = None) -> int:
             case_filter=args.case_filter,
             stack_overrides=stack_overrides,
             pii_method_by_case=pii_method_by_case,
+            repeat=max(1, int(args.repeat)),
         )
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)

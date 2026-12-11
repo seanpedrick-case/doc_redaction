@@ -99,6 +99,7 @@ BASE_COLUMNS: tuple[str, ...] = (
     "git_commit",
     "app_version",
     "surface",
+    "repeat",
     "started_at_utc",
     "finished_at_utc",
     "total_duration_s",

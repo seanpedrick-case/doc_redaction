@@ -277,3 +277,96 @@ def test_rebuild_from_runs(tmp_path, monkeypatch):
     assert count == 1
     text = (tmp_path / "rebuilt.csv").read_text(encoding="utf-8")
     assert "a.pdf" in text
+
+
+def test_eval_run_summary_records_pass_thresholds(tmp_path, monkeypatch):
+    """The pass/fail thresholds in force at run time are written per row so the
+    CSV alone establishes the criteria."""
+    monkeypatch.setenv("AGENT_EVAL_DEEPEVAL_TRACING", "1")
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+    monkeypatch.setenv("AGENT_EVAL_MIN_GOLD_F1", "0.85")
+    monkeypatch.setenv("AGENT_EVAL_MIN_OCR_F1", "0.8")
+    monkeypatch.setenv("AGENT_EVAL_GOLD_IOU_THRESHOLD", "0.9")
+
+    run_dir = tmp_path / "run_20261104_122626"
+    run_dir.mkdir()
+    summary = {"document_name": "doc.pdf", "overall_pass": True, "metrics": []}
+    (run_dir / "eval_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+    out = append_eval_run_summary_row(summary=summary, run_dir=run_dir, run_id="r1")
+    with out.open(encoding="utf-8", newline="") as handle:
+        row = list(csv.DictReader(handle))[0]
+    assert row["pass_threshold_gold_f1"] == "0.85"
+    assert row["pass_threshold_ocr_f1"] == "0.8"
+    assert row["pass_threshold_gold_iou"] == "0.9"
+
+
+def test_pass_threshold_gold_iou_defaults_to_085(monkeypatch):
+    from eval_run_summary_csv import _pass_threshold_columns
+
+    monkeypatch.delenv("AGENT_EVAL_GOLD_IOU_THRESHOLD", raising=False)
+    monkeypatch.delenv("AGENT_EVAL_MIN_GOLD_F1", raising=False)
+    monkeypatch.delenv("AGENT_EVAL_MIN_OCR_F1", raising=False)
+    cols = _pass_threshold_columns()
+    assert cols["pass_threshold_gold_iou"] == "0.85"
+    assert cols["pass_threshold_gold_f1"] == ""  # unset = no F1 threshold (pass=None)
+    assert cols["pass_threshold_ocr_f1"] == ""
+
+
+def test_run_dir_workflow_incomplete(tmp_path):
+    from eval_run_summary_csv import run_dir_workflow_incomplete
+
+    run_dir = tmp_path / "run_empty"
+    run_dir.mkdir()
+    (run_dir / "tool_args.json").write_text(
+        json.dumps({"tool_calls": []}), encoding="utf-8"
+    )
+    (run_dir / "turn_meta.json").write_text(
+        json.dumps({"final_output": ""}), encoding="utf-8"
+    )
+    assert run_dir_workflow_incomplete(run_dir) is True
+
+    (run_dir / "turn_meta.json").write_text(
+        json.dumps({"final_output": "some text"}), encoding="utf-8"
+    )
+    assert run_dir_workflow_incomplete(run_dir) is False
+
+    (run_dir / "tool_args.json").write_text(
+        json.dumps({"tool_calls": [{"name": "doc_redact"}]}), encoding="utf-8"
+    )
+    (run_dir / "turn_meta.json").write_text(
+        json.dumps({"final_output": ""}), encoding="utf-8"
+    )
+    assert run_dir_workflow_incomplete(run_dir) is False
+
+    assert run_dir_workflow_incomplete(tmp_path / "missing") is False
+
+
+def test_repeat_column_from_env_and_param(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_EVAL_DEEPEVAL_TRACING", "1")
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+    monkeypatch.delenv("BENCHMARK_REPEAT_INDEX", raising=False)
+
+    run_dir = tmp_path / "run_20261210_000000"
+    run_dir.mkdir()
+    summary = {"document_name": "doc.pdf", "overall_pass": True, "metrics": []}
+    (run_dir / "eval_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+    out = append_eval_run_summary_row(summary=summary, run_dir=run_dir, run_id="r1")
+    with out.open(encoding="utf-8", newline="") as handle:
+        row = list(csv.DictReader(handle))[0]
+    assert row["repeat"] == "1"
+
+    monkeypatch.setenv("BENCHMARK_REPEAT_INDEX", "3")
+    out = append_eval_run_summary_row(summary=summary, run_dir=run_dir, run_id="r2")
+    out2 = append_eval_run_summary_row(
+        summary=summary, run_dir=run_dir, run_id="r3", repeat=2
+    )
+    with out2.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert rows[1]["repeat"] == "3"  # env wins when no explicit param
+    assert rows[2]["repeat"] == "2"  # explicit param overrides env

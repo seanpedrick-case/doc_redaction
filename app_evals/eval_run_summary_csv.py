@@ -46,6 +46,7 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "eval_turn_kind",
     "follow_up_steer_count",
     "run_source",
+    "repeat",
     "benchmark_suite_id",
     "git_commit",
     "app_version",
@@ -63,6 +64,9 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "task_completion_score",
     "task_completion_skipped",
     "pass_strict_from_gate",
+    "pass_threshold_gold_f1",
+    "pass_threshold_ocr_f1",
+    "pass_threshold_gold_iou",
     "gold_geometry_f1",
     "gold_geometry_recall",
     "gold_geometry_precision",
@@ -192,6 +196,42 @@ def _benchmark_csv_metadata() -> dict[str, str]:
     return {
         "benchmark_suite_id": (os.environ.get("BENCHMARK_SUITE_ID") or "").strip(),
         "git_commit": (os.environ.get("BENCHMARK_GIT_COMMIT") or "").strip(),
+        # 1-based repetition index when the benchmark runs each case --repeat N
+        # times; unset (older rows) reads as 1.
+        "repeat": (os.environ.get("BENCHMARK_REPEAT_INDEX") or "1").strip() or "1",
+    }
+
+
+#: Pass/fail threshold columns recorded on every row so the pass criteria can be
+#: re-derived from the CSV alone (see ``_pass_threshold_columns``).
+PASS_THRESHOLD_COLUMNS: tuple[str, ...] = (
+    "pass_threshold_gold_f1",
+    "pass_threshold_ocr_f1",
+    "pass_threshold_gold_iou",
+)
+
+
+def _pass_threshold_columns() -> dict[str, str]:
+    """Effective pass thresholds used for this run.
+
+    ``AGENT_EVAL_MIN_GOLD_F1`` / ``AGENT_EVAL_MIN_OCR_F1`` gate the gold geometry
+    and OCR gold F1 pass flags (empty = no threshold configured, pass=None
+    semantics); ``AGENT_EVAL_GOLD_IOU_THRESHOLD`` is the box-match IoU used inside
+    the geometry F1 (code default 0.85). ``policy_strict_pass`` is boolean
+    (all gold must_redact found, nothing over-redacted) and has no numeric
+    threshold.
+    """
+    return {
+        "pass_threshold_gold_f1": (
+            os.environ.get("AGENT_EVAL_MIN_GOLD_F1") or ""
+        ).strip(),
+        "pass_threshold_ocr_f1": (
+            os.environ.get("AGENT_EVAL_MIN_OCR_F1") or ""
+        ).strip(),
+        "pass_threshold_gold_iou": (
+            os.environ.get("AGENT_EVAL_GOLD_IOU_THRESHOLD") or ""
+        ).strip()
+        or "0.85",
     }
 
 
@@ -495,7 +535,9 @@ def _fill_deterministic_tier_columns(
 ) -> None:
     """Populate gold geometry, OCR gold, and policy extraction columns."""
     geo = _read_run_json(run_dir, "gold_geometry.json")
-    if geo is not None:
+    if geo is not None and geo.get("skipped"):
+        row["gold_geometry_skipped"] = True
+    elif geo is not None:
         row["gold_geometry_f1"] = geo.get("f1", "")
         row["gold_geometry_recall"] = geo.get("recall", "")
         row["gold_geometry_precision"] = geo.get("precision", "")
@@ -630,6 +672,7 @@ def append_eval_run_summary_row(
     task_instructions: str = "",
     run_id: str | None = None,
     run_source: str = "agent_gradio",
+    repeat: int | None = None,
     csv_paths: list[Path] | None = None,
     extra_csv_paths: list[Path] | None = None,
     skip_enabled_check: bool = False,
@@ -681,6 +724,7 @@ def append_eval_run_summary_row(
         "task_completion_score": _metric_field(metrics, "task_completion", "score"),
         "task_completion_skipped": _metric_field(metrics, "task_completion", "skipped"),
         "pass_strict_from_gate": _read_pass_strict_from_gate(run_dir),
+        **_pass_threshold_columns(),
         "run_dir": str(run_dir),
         "eval_summary_file": (
             str(eval_summary_file) if eval_summary_file.is_file() else ""
@@ -695,6 +739,8 @@ def append_eval_run_summary_row(
     }
     _apply_run_stack_to_row(row, run_dir=run_dir)
     _fill_deterministic_tier_columns(row, run_dir=run_dir, metrics=metrics)
+    if repeat is not None:
+        row["repeat"] = str(int(repeat))
 
     if csv_paths is not None:
         paths = list(csv_paths)
@@ -716,6 +762,41 @@ def append_eval_run_summary_row(
     return primary or default_summary_csv_path()
 
 
+def run_dir_workflow_incomplete(run_dir: Path) -> bool:
+    """True when the run recorded no tool calls and no final agent output.
+
+    Orchestrators that never emit a workflow_incomplete flag (e.g. pi) default
+    to False, so an empty turn (no tool calls, empty final output) is treated
+    as incomplete here.
+    """
+    try:
+        from post_run_eval import agent_turn_produced_nothing
+    except ImportError:
+        return False
+    run_dir = Path(run_dir)
+    tool_args: dict[str, Any] = {}
+    tool_args_path = run_dir / "tool_args.json"
+    turn_meta_path = run_dir / "turn_meta.json"
+    if not tool_args_path.is_file() and not turn_meta_path.is_file():
+        return False
+    if tool_args_path.is_file():
+        try:
+            loaded = json.loads(tool_args_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                tool_args = loaded
+        except (OSError, json.JSONDecodeError):
+            pass
+    final_output = ""
+    if turn_meta_path.is_file():
+        try:
+            meta = json.loads(turn_meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                final_output = str(meta.get("final_output") or "")
+        except (OSError, json.JSONDecodeError):
+            pass
+    return agent_turn_produced_nothing(tool_args, final_output)
+
+
 def append_regression_run_row(
     *,
     gates: GateSummary,
@@ -724,6 +805,7 @@ def append_regression_run_row(
     orchestrator: str,
     run_source: str = "regression",
     deepeval_metrics: list[dict[str, Any]] | None = None,
+    repeat: int | None = None,
 ) -> Path | None:
     """Append one row after ``run_agent_regression`` (deterministic gates)."""
     if not agent_eval_run_summary_csv_enabled():
@@ -768,7 +850,7 @@ def append_regression_run_row(
     summary = {
         "document_name": gold_case_dir.name,
         "gold_case": str(gold_case_dir.resolve()),
-        "workflow_incomplete": False,
+        "workflow_incomplete": run_dir_workflow_incomplete(run_dir),
         "overall_pass": overall,
         "metrics": metrics,
         "eval_turn_kind": "regression",
@@ -803,6 +885,7 @@ def append_regression_run_row(
             task_instructions=task,
             run_id=run_dir.name,
             run_source=run_source,
+            repeat=repeat,
         )
     finally:
         if prev_orch is None:

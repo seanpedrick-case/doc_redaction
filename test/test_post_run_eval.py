@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO = Path(__file__).resolve().parents[1]
 _EVAL = _REPO / "app_evals"
 if str(_EVAL) not in sys.path:
@@ -80,3 +82,128 @@ def test_score_post_run_metrics_three_names(monkeypatch, tmp_path):
         "tool_correctness",
         "task_completion",
     }
+
+
+def test_deepeval_judge_error_marks_metric_skipped_not_failed(monkeypatch, tmp_path):
+    """A judge exception (e.g. connection refused) must not be recorded as a
+    scored pass=False/0.0 — it is skipped so the metric's __n excludes the run."""
+    pytest.importorskip("deepeval")
+    import deepeval_metrics
+    from post_run_eval import _score_deepeval_metric
+
+    class Boom:
+        score = 0.0
+        reason = ""
+
+        def measure(self, tc):
+            raise ConnectionError("refused")
+
+        def is_successful(self):
+            return False
+
+    from deepeval.test_case import ToolCall
+
+    monkeypatch.setattr(
+        deepeval_metrics, "build_regression_deepeval_metrics", lambda *a, **k: [Boom()]
+    )
+    monkeypatch.setattr(
+        deepeval_metrics,
+        "expected_tool_calls",
+        lambda *a, **k: [ToolCall(name="doc_redact")],
+    )
+    row = _score_deepeval_metric(
+        name="task_completion",
+        gold_case_dir=tmp_path,
+        run_dir=tmp_path,
+        task="t",
+        tool_args={"tool_calls": [{"tool": "doc_redact"}]},
+        assistant_output="done",
+        include_policy=False,
+        include_tool=False,
+        include_task=True,
+    )
+    assert row["skipped"] is True
+    assert row["pass"] is None
+    assert row["score"] is None
+    assert "judge error" in row["reason"].lower()
+
+
+def test_tool_correctness_no_tool_calls_is_scored_failure_not_skipped(
+    monkeypatch, tmp_path
+):
+    """No tool calls recorded IS a real scored failure (pass=False, skipped=False)."""
+    import deepeval_metrics
+    from post_run_eval import _score_deepeval_metric
+
+    monkeypatch.setattr(
+        deepeval_metrics, "build_regression_deepeval_metrics", lambda *a, **k: []
+    )
+    monkeypatch.setattr(
+        deepeval_metrics, "expected_tool_calls", lambda *a, **k: ["doc_redact"]
+    )
+    row = _score_deepeval_metric(
+        name="tool_correctness",
+        gold_case_dir=_GOLD,
+        run_dir=tmp_path,
+        task="t",
+        tool_args={"tool_calls": []},
+        assistant_output="done",
+        include_policy=False,
+        include_tool=True,
+        include_task=False,
+    )
+    assert row["skipped"] is False
+    assert row["pass"] is False
+    assert "No tool calls recorded" in row["reason"]
+
+
+def test_agent_turn_produced_nothing():
+    from post_run_eval import agent_turn_produced_nothing
+
+    assert agent_turn_produced_nothing({"tool_calls": []}, "") is True
+    assert agent_turn_produced_nothing({"tool_calls": []}, "   ") is True
+    assert agent_turn_produced_nothing(None, None) is True
+    assert agent_turn_produced_nothing({}, "") is True
+    assert agent_turn_produced_nothing({"tool_calls": []}, "done") is False
+    assert (
+        agent_turn_produced_nothing({"tool_calls": [{"name": "doc_redact"}]}, "")
+        is False
+    )
+
+
+def test_write_session_post_run_eval_empty_turn_is_incomplete(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+    path = write_session_post_run_eval(
+        session_hash="emptyturn",
+        tool_events=[],
+        task_instructions="redact",
+        assistant_output="",
+        workspace_root=tmp_path,
+        gold_case_dir=None,
+        force=True,
+    )
+    assert path is not None and path.is_file()
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    assert summary["workflow_incomplete"] is True
+
+
+def test_write_session_post_run_eval_text_output_is_complete(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+    path = write_session_post_run_eval(
+        session_hash="textonly",
+        tool_events=[],
+        task_instructions="redact",
+        assistant_output="I could not process this document.",
+        workspace_root=tmp_path,
+        gold_case_dir=None,
+        force=True,
+    )
+    assert path is not None and path.is_file()
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    assert summary["workflow_incomplete"] is False

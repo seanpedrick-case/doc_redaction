@@ -99,3 +99,22 @@ def test_build_task_config_table_groups_by_new_columns():
     assert (
         len(configs) == 4
     )  # chosen_ocr_model, pii_method, chosen_local_ocr_model each split
+
+
+def test_skip_col_for_suffixed_metrics():
+    from compare_run_stats import _skip_col_for
+
+    row = {"gold_geometry_skipped": "True", "overall_pass_skipped": "1"}
+    assert _skip_col_for("gold_geometry_f1", row) == "gold_geometry_skipped"
+    assert _skip_col_for("overall_pass", row) == "overall_pass_skipped"
+    # direct column wins when present
+    row2 = {"gold_geometry_f1_skipped": "True", "gold_geometry_skipped": "False"}
+    assert _skip_col_for("gold_geometry_f1", row2) == "gold_geometry_f1_skipped"
+
+
+def test_is_truthy_accepts_float_one():
+    from compare_run_stats import _is_truthy
+
+    assert _is_truthy("1.0") is True
+    assert _is_truthy("0.0") is False
+    assert _is_truthy("True") is True

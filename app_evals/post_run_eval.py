@@ -104,6 +104,23 @@ def _merge_run_manifest_stack(
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def agent_turn_produced_nothing(
+    tool_args: dict[str, Any] | None, assistant_output: str | None
+) -> bool:
+    """True when a turn recorded no tool calls and produced no assistant text.
+
+    Orchestrators that never emit a workflow_incomplete flag (e.g. pi) would
+    otherwise record such empty turns as complete; no redaction workflow can
+    have finished, so the turn counts as incomplete.
+    """
+    calls: list[Any] = []
+    if isinstance(tool_args, dict):
+        raw = tool_args.get("tool_calls")
+        if isinstance(raw, list):
+            calls = raw
+    return not calls and not (assistant_output or "").strip()
+
+
 def write_session_post_run_eval(
     *,
     session_hash: str,
@@ -165,6 +182,10 @@ def write_session_post_run_eval(
         tool_args = {"tool_calls": list(cumulative_tool_calls)}
     else:
         tool_args = record_tool_calls_from_events(tool_events)
+    if not workflow_incomplete and agent_turn_produced_nothing(
+        tool_args, assistant_output
+    ):
+        workflow_incomplete = True
     discovered = discover_artifacts(workspace)
     run_dir.mkdir(parents=True, exist_ok=True)
     if gold_case_dir is not None:
@@ -776,15 +797,9 @@ def _score_deepeval_metric(
 
     if not metrics:
         if name == "tool_correctness":
-            fallback = _deterministic_tool_match(gold_case_dir, tool_args)
-            if not observed_tools:
-                # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an
-                # agent turn that made no tool calls is a scored failure, not an error.
-                fallback["reason"] = (
-                    "No tool calls recorded for this run. "
-                    + str(fallback.get("reason") or "")
-                ).strip()
-            return fallback
+            # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an
+            # agent turn that made no tool calls is a scored failure, not an error.
+            return _deterministic_tool_match(gold_case_dir, tool_args)
         if name == "task_completion":
             from deepeval_metrics import _deepeval_judge_model
 
@@ -808,11 +823,7 @@ def _score_deepeval_metric(
     # DeepEval's ToolCorrectnessMetric rejects tools_called=None; an agent turn
     # that made no tool calls is a scored failure, not a metric error.
     if name == "tool_correctness" and not observed_tools:
-        fallback = _deterministic_tool_match(gold_case_dir, tool_args)
-        fallback["reason"] = (
-            "No tool calls recorded for this run. " + str(fallback.get("reason") or "")
-        ).strip()
-        return fallback
+        return _deterministic_tool_match(gold_case_dir, tool_args)
     test_case = LLMTestCase(
         input=task,
         actual_output=_task_completion_actual_output(assistant_output),
@@ -845,21 +856,13 @@ def _score_deepeval_metric(
         cause = exc.__cause__ or exc.__context__
         detail = f"{exc} (cause: {cause!r})" if cause else str(exc)
         print(f"[deepeval] {name}: ERROR after {duration_s}s: {detail}", flush=True)
-        if name == "tool_correctness":
-            fallback = _deterministic_tool_match(gold_case_dir, tool_args)
-            fallback["reason"] = (
-                f"{fallback.get('reason', '')} (DeepEval: {detail})".strip()
-            )
-            fallback["duration_s"] = duration_s
-            return fallback
-        return {
-            "name": name,
-            "pass": False,
-            "skipped": False,
-            "score": 0.0,
-            "reason": detail,
-            "duration_s": duration_s,
-        }
+        # A judge failure is NOT a scored agent failure: mark the metric skipped
+        # so *_skipped flags are set and the run is excluded from that metric's
+        # n in the summary CSVs (otherwise an outage reads as pass=False/0.0).
+        # The no-tool-calls case above stays a scored failure — that is real.
+        row = _skipped(name, f"DeepEval judge error: {detail}")
+        row["duration_s"] = duration_s
+        return row
 
 
 def _deterministic_tool_match(
@@ -876,14 +879,19 @@ def _deterministic_tool_match(
         return _skipped("tool_correctness", "No expected tool list in gold case.")
     missing = [t for t in expected if t not in observed]
     passed = not missing
+    reason = (
+        "All expected tools observed."
+        if passed
+        else f"Missing tools: {', '.join(missing)}"
+    )
+    if not observed:
+        # An agent turn that made no tool calls is a scored failure, not an
+        # error — say so explicitly on every path (with or without DeepEval).
+        reason = f"No tool calls recorded for this run. {reason}".strip()
     return {
         "name": "tool_correctness",
         "pass": passed,
         "skipped": False,
         "score": 1.0 if passed else max(0.0, 1.0 - len(missing) / len(expected)),
-        "reason": (
-            "All expected tools observed."
-            if passed
-            else f"Missing tools: {', '.join(missing)}"
-        ),
+        "reason": reason,
     }

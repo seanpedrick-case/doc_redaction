@@ -220,24 +220,59 @@ def _apply_provider_env(provider: str | None, model: str | None) -> None:
 def _consume_prompt_events(
     runtime: Any, prompt: str, *, timeout_s: float
 ) -> TurnResult:
+    # The deadline must also fire while the event generator is blocked (e.g. a
+    # hung LLM/tool stream that never yields the next event), so the generator
+    # runs on a daemon thread feeding a queue that we poll with the remaining
+    # time budget. Checking the deadline only per yielded event would hang
+    # forever on a silent stall.
+    import queue
+    import threading
+
     from agent_runtime import AgentStreamEvent
 
     events: list[Any] = []
     deadline = time.monotonic() + max(1.0, timeout_s)
     error: str | None = None
-    try:
-        for event in runtime.prompt_events(prompt):
-            if time.monotonic() > deadline:
-                runtime.abort()
-                error = f"Timed out after {timeout_s}s"
-                break
-            events.append(event)
-            if isinstance(event, AgentStreamEvent) and event.kind == "error":
-                error = event.text or "Agent error"
-            if isinstance(event, AgentStreamEvent) and event.kind == "done":
-                break
-    except Exception as exc:
-        error = str(exc)
+    _SENTINEL = object()
+    _q: "queue.Queue[Any]" = queue.Queue()
+
+    def _pump() -> None:
+        try:
+            for event in runtime.prompt_events(prompt):
+                _q.put(event)
+        except Exception as exc:  # surfaced to the consumer below
+            _q.put(exc)
+        finally:
+            _q.put(_SENTINEL)
+
+    threading.Thread(target=_pump, daemon=True).start()
+    timed_out = False
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        try:
+            item = _q.get(timeout=remaining)
+        except queue.Empty:
+            timed_out = True
+            break
+        if item is _SENTINEL:
+            break
+        if isinstance(item, Exception):
+            error = str(item)
+            break
+        events.append(item)
+        if isinstance(item, AgentStreamEvent) and item.kind == "error":
+            error = item.text or "Agent error"
+        if isinstance(item, AgentStreamEvent) and item.kind == "done":
+            break
+    if timed_out:
+        try:
+            runtime.abort()
+        except Exception:
+            pass
+        error = f"Timed out after {timeout_s}s"
     tool_args = record_tool_calls_from_events(events)
     return TurnResult(
         orchestrator=str(getattr(runtime, "orchestrator", "")),
@@ -439,8 +474,14 @@ def write_run_artifacts(
     turn: TurnResult | None,
     discovered: dict[str, Path | None],
     gold_case_dir: Path,
+    gates_only: bool = False,
 ) -> dict[str, Path | None]:
-    """Persist agent outputs and metadata under *run_dir*."""
+    """Persist agent outputs and metadata under *run_dir*.
+
+    In real agent runs (``gates_only=False``) gold artifacts are **never** copied
+    over missing run outputs — comparing gold to gold would silently score 1.0.
+    The fallback only applies to gates-only runs, where no agent turn happens.
+    """
     run_dir.mkdir(parents=True, exist_ok=True)
     paths: dict[str, Path | None] = {
         "review_csv": None,
@@ -481,33 +522,66 @@ def write_run_artifacts(
         shutil.copy2(src, dest)
         paths[key] = dest
 
-    # Fall back to fixture offline artifacts for gates-only runs.
-    from run_policy_gate import _discover_gold_case_files
+    # Fall back to fixture offline artifacts for gates-only runs only. In real
+    # agent runs a missing artifact must stay missing so the gates score it as
+    # skipped/failed instead of comparing gold to gold (which would report a
+    # perfect 1.0).
+    if gates_only:
+        from run_policy_gate import _discover_gold_case_files
 
-    gold_files = _discover_gold_case_files(gold_case_dir)
-    for key, fixture_key in (
-        ("review_csv", "review_csv"),
-        ("ocr_words_csv", "ocr_words_csv"),
-        ("redacted_pdf", "redacted_pdf"),
-    ):
-        if paths.get(key) is not None:
-            continue
-        src = gold_files.get(fixture_key)
-        if src is not None and src.is_file():
-            if key == "review_csv":
-                dest = run_dir / "agent_review_file.csv"
-            elif key == "ocr_words_csv":
-                dest = run_dir / "ocr_results_with_words.csv"
-            else:
-                dest = run_dir / "redacted.pdf"
-            if not dest.is_file():
-                shutil.copy2(src, dest)
-            paths[key] = dest
+        gold_files = _discover_gold_case_files(gold_case_dir)
+        for key, fixture_key in (
+            ("review_csv", "review_csv"),
+            ("ocr_words_csv", "ocr_words_csv"),
+            ("redacted_pdf", "redacted_pdf"),
+        ):
+            if paths.get(key) is not None:
+                continue
+            src = gold_files.get(fixture_key)
+            if src is not None and src.is_file():
+                if key == "review_csv":
+                    dest = run_dir / "agent_review_file.csv"
+                elif key == "ocr_words_csv":
+                    dest = run_dir / "ocr_results_with_words.csv"
+                else:
+                    dest = run_dir / "redacted.pdf"
+                if not dest.is_file():
+                    shutil.copy2(src, dest)
+                paths[key] = dest
 
     manifest_src = gold_case_dir / "manifest.json"
     if manifest_src.is_file():
         shutil.copy2(manifest_src, run_dir / "manifest.json")
+        if not gates_only:
+            # The copied manifest describes how the GOLD was produced; stamp the
+            # run's own OCR method so ocr_method_mismatch can actually fire.
+            pinned = (os.environ.get("AGENT_PIN_OCR_METHOD") or "").strip()
+            if pinned:
+                manifest_dst = run_dir / "manifest.json"
+                try:
+                    data = json.loads(manifest_dst.read_text(encoding="utf-8"))
+                    data["ocr_method"] = pinned
+                    data["run_ocr_method_pinned"] = True
+                    manifest_dst.write_text(
+                        json.dumps(data, indent=2), encoding="utf-8"
+                    )
+                except (OSError, json.JSONDecodeError):
+                    pass
     return paths
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    import hashlib
+
+    try:
+        if a.stat().st_size != b.stat().st_size:
+            return False
+        return (
+            hashlib.md5(a.read_bytes()).hexdigest()
+            == hashlib.md5(b.read_bytes()).hexdigest()
+        )
+    except OSError:
+        return False
 
 
 def run_deterministic_gates(
@@ -517,8 +591,15 @@ def run_deterministic_gates(
     min_gold_f1: float | None = None,
     require_pass_strict: bool = True,
     compare_extraction: bool = True,
+    allow_gold_fallback: bool = False,
 ) -> GateSummary:
-    """Run policy gate, optional extraction F1, optional gold geometry compare."""
+    """Run policy gate, optional extraction F1, optional gold geometry compare.
+
+    ``allow_gold_fallback`` permits using the gold case's own artifacts when run
+    artifacts are missing (gates-only smoke runs). Real runs must leave it False:
+    otherwise a missing agent output silently compares gold to gold and scores
+    a perfect 1.0.
+    """
     from compare_policy_lists import compare_policy_extraction, load_observed_tool_args
     from compare_review_csvs import compare_review_csvs
     from run_policy_gate import (
@@ -542,9 +623,36 @@ def run_deterministic_gates(
             artifact_paths[key] = None  # type: ignore[assignment]
 
     gold_discovered = _discover_gold_case_files(gold_case_dir)
-    review_csv = artifact_paths["review_csv"] or gold_discovered.get("review_csv")
-    ocr_csv = artifact_paths["ocr_words_csv"] or gold_discovered.get("ocr_words_csv")
-    redacted = artifact_paths["redacted_pdf"] or gold_discovered.get("redacted_pdf")
+    if allow_gold_fallback:
+        review_csv = artifact_paths["review_csv"] or gold_discovered.get("review_csv")
+        ocr_csv = artifact_paths["ocr_words_csv"] or gold_discovered.get(
+            "ocr_words_csv"
+        )
+        redacted = artifact_paths["redacted_pdf"] or gold_discovered.get("redacted_pdf")
+    else:
+        review_csv = artifact_paths["review_csv"]
+        ocr_csv = artifact_paths["ocr_words_csv"]
+        redacted = artifact_paths["redacted_pdf"]
+
+    # Self-score guard: if the run artifact is byte-identical to the gold file,
+    # the comparison would be gold-vs-gold (perfect score). Mark the metric
+    # skipped instead.
+    gold_review = gold_discovered.get("review_csv")
+    review_self_scored = bool(
+        review_csv
+        and gold_review
+        and Path(review_csv).is_file()
+        and Path(gold_review).is_file()
+        and _same_bytes(Path(review_csv), Path(gold_review))
+    )
+    gold_ocr = gold_discovered.get("ocr_words_csv")
+    ocr_self_scored = bool(
+        ocr_csv
+        and gold_ocr
+        and Path(ocr_csv).is_file()
+        and Path(gold_ocr).is_file()
+        and _same_bytes(Path(ocr_csv), Path(gold_ocr))
+    )
 
     if review_csv is None or not Path(review_csv).is_file():
         summary.messages.append("Missing review CSV for policy gate.")
@@ -609,7 +717,20 @@ def run_deterministic_gates(
 
     ideal = gold_case_dir / "ideal_review_file.csv"
     agent_review = artifact_paths["review_csv"] or review_csv
-    if ideal.is_file() and agent_review and Path(agent_review).is_file():
+    if review_self_scored:
+        summary.messages.append(
+            "Review CSV identical to gold (self-score) — gold_geometry skipped."
+        )
+        (run_dir / "gold_geometry.json").write_text(
+            json.dumps(
+                {
+                    "skipped": True,
+                    "skip_reason": "agent review CSV identical to gold ideal_review_file.csv",
+                }
+            ),
+            encoding="utf-8",
+        )
+    elif ideal.is_file() and agent_review and Path(agent_review).is_file():
         geo_opts = gold_geometry_compare_options()
         report = compare_review_csvs(
             ideal,
@@ -632,9 +753,18 @@ def run_deterministic_gates(
             summary.messages.append(f"Gold F1 {report.f1} below {min_gold}.")
             exit_code = 1
 
-    from compare_ocr_words_csvs import compare_ocr_gold_for_run
+    from compare_ocr_words_csvs import OcrCompareReport, compare_ocr_gold_for_run
 
-    ocr_report = compare_ocr_gold_for_run(gold_case_dir=gold_case_dir, run_dir=run_dir)
+    if ocr_self_scored:
+        ocr_report = OcrCompareReport(
+            skipped=True,
+            skip_reason="run OCR words CSV identical to gold (self-score)",
+        )
+        summary.messages.append(ocr_report.skip_reason)
+    else:
+        ocr_report = compare_ocr_gold_for_run(
+            gold_case_dir=gold_case_dir, run_dir=run_dir
+        )
     summary.ocr_gold = ocr_report.to_dict()
     (run_dir / "ocr_gold.json").write_text(
         json.dumps(summary.ocr_gold, indent=2, default=str), encoding="utf-8"
@@ -719,6 +849,7 @@ def run_regression(
                 turn=last_turn,
                 discovered=discovered,
                 gold_case_dir=gold_case_dir,
+                gates_only=False,
             )
             if last_turn.error:
                 summary = GateSummary(
@@ -736,12 +867,14 @@ def run_regression(
             turn=None,
             discovered=discover_artifacts(workspace_for_search),
             gold_case_dir=gold_case_dir,
+            gates_only=True,
         )
 
     gates = run_deterministic_gates(
         out,
         gold_case_dir,
         min_gold_f1=min_gold_f1,
+        allow_gold_fallback=gates_only,
     )
     if turn and turn.error:
         gates.messages.append(f"Turn error (scored artifacts anyway): {turn.error}")
