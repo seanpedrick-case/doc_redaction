@@ -144,3 +144,57 @@ def test_cli_fails_on_missing_boxes(tmp_path: Path):
         [str(gold_csv), str(agent_csv), "--min-f1", "0.5", "--require-strict"]
     )
     assert code == 1
+
+
+def test_empty_gold_and_empty_agent_is_perfect_match(tmp_path):
+    """Header-only gold (no redactions intended) vs a run with no boxes = f1 1.0."""
+    import csv
+
+    from compare_review_csvs import compare_review_csvs
+
+    hdr = [
+        "image",
+        "page",
+        "label",
+        "color",
+        "xmin",
+        "ymin",
+        "xmax",
+        "ymax",
+        "id",
+        "text",
+    ]
+
+    def write(name, rows):
+        p = tmp_path / name
+        with p.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=hdr)
+            w.writeheader()
+            w.writerows(rows)
+        return p
+
+    empty = write("empty.csv", [])
+    box = dict(
+        zip(
+            hdr,
+            [
+                "img",
+                "1",
+                "ADDRESS",
+                "(0, 0, 0)",
+                "0.1",
+                "0.1",
+                "0.2",
+                "0.2",
+                "id1",
+                "U.S.",
+            ],
+        )
+    )
+    boxes = write("boxes.csv", [box])
+
+    r = compare_review_csvs(empty, empty)
+    assert r.f1 == 1.0 and r.strict_pass is True
+    # empty gold vs extra boxes is a precision failure (over-redaction), not a match
+    r2 = compare_review_csvs(empty, boxes)
+    assert r2.f1 == 0.0 and r2.precision == 0.0 and r2.recall == 1.0

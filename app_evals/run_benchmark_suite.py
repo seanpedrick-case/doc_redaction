@@ -149,6 +149,75 @@ def _env_default(*names: str, include_agent_env: bool = True) -> str | None:
     return None
 
 
+_PII_LLM_MODEL_ENV_KEYS = (
+    "CLOUD_LLM_PII_MODEL_CHOICE",
+    "CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE",
+)
+
+
+def _export_pii_llm_model_env(model: str) -> dict[str, str | None]:
+    """Point the Bedrock PII model env vars at *model*; returns previous values.
+
+    ``--pii-llm-model`` maps to cli_redact's ``--llm_model_choice``, but the
+    Bedrock PII route reads its model from ``CLOUD_LLM_PII_MODEL_CHOICE`` /
+    ``CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE`` at import time
+    (tools/llm_entity_detection.py). Those load with ``load_dotenv(override=False)``,
+    so a real env var wins over config files — set it before tools.config is
+    imported and the flag actually controls the model used.
+    """
+    prev = {k: os.environ.get(k) for k in _PII_LLM_MODEL_ENV_KEYS}
+    for key in _PII_LLM_MODEL_ENV_KEYS:
+        os.environ[key] = model
+    return prev
+
+
+def _restore_env(prev: dict[str, str | None]) -> None:
+    for key, value in prev.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+def _export_vlm_model_env(model: str) -> dict[str, str | None]:
+    """Point the cloud/hybrid VLM OCR model env var at *model*; returns previous.
+
+    Same import-time binding as the PII LLM vars: the Bedrock/hybrid OCR route
+    reads ``CLOUD_VLM_MODEL_CHOICE`` when tools.config is imported, and
+    ``load_dotenv(override=False)`` keeps a real env var over config files.
+    Only applies to non-inference-server OCR routes (those use
+    ``inference_server_vlm_model`` instead — see ``_settings_to_cli_args``).
+    """
+    prev = {"CLOUD_VLM_MODEL_CHOICE": os.environ.get("CLOUD_VLM_MODEL_CHOICE")}
+    os.environ["CLOUD_VLM_MODEL_CHOICE"] = model
+    return prev
+
+
+def _inference_server_ocr_route(
+    overrides: BenchmarkStackOverrides | None,
+    settings: Any = None,
+) -> bool:
+    """True when the effective OCR route is an inference-server engine (local or
+    text-extraction label), which uses ``inference_server_vlm_model`` rather than
+    ``CLOUD_VLM_MODEL_CHOICE`` for its VLM second pass."""
+    local = (
+        (getattr(settings, "chosen_local_ocr_model", "") if settings else "")
+        or (overrides.chosen_local_ocr_model if overrides else "")
+        or ""
+    ).casefold()
+    text = (
+        (getattr(settings, "text_extraction_method", "") if settings else "")
+        or (overrides.text_extraction_method if overrides else "")
+        or ""
+    ).casefold()
+    return (
+        "inference-server" in local
+        or "inference server" in local
+        or "inference-server" in text
+        or "inference server" in text
+    )
+
+
 def _apply_gradio_url_env(url: str | None) -> None:
     """
     Point the agent surface at a given main-app URL by setting
@@ -810,6 +879,22 @@ def _run_main_surface(
     os.environ["APP_EVAL_ENABLED"] = "1"
     os.environ["APP_EVAL_GOLD"] = str(case_dir.resolve())
     os.environ["APP_EVAL_AUTO_GOLD"] = "0"
+    # Per-case effective PII LLM model: drive the Bedrock route's env vars too
+    # (subprocess inherits env; in-process tools.config is already bound, which
+    # is why main()/run_benchmark_suite export them before first import).
+    effective_pii_model = (settings.pii_llm_model or "").strip() or (
+        (overrides.pii_llm_model or "").strip() if overrides else ""
+    )
+    effective_vlm_model = (settings.chosen_ocr_model or "").strip() or (
+        (overrides.chosen_ocr_model or "").strip() if overrides else ""
+    )
+    pii_env_prev: dict[str, str | None] = {}
+    if effective_pii_model:
+        pii_env_prev.update(_export_pii_llm_model_env(effective_pii_model))
+    if effective_vlm_model and not _inference_server_ocr_route(overrides, settings):
+        pii_env_prev.update(_export_vlm_model_env(effective_vlm_model))
+    if not pii_env_prev:
+        pii_env_prev = None  # type: ignore[assignment]
     try:
         if app_config:
             rc = _invoke_main_redact_subprocess(direct, app_config_path=app_config)
@@ -847,6 +932,8 @@ def _run_main_surface(
             os.environ.pop("APP_EVAL_AUTO_GOLD", None)
         else:
             os.environ["APP_EVAL_AUTO_GOLD"] = prev_auto_gold
+        if pii_env_prev:
+            _restore_env(pii_env_prev)
 
     summary_path = _find_case_eval_summary(runs_root, case_dir)
     if summary_path is None:
@@ -1927,6 +2014,57 @@ def run_benchmark_suite(
     repeat: int = 1,
 ) -> tuple[dict[str, Any], int]:
     _apply_agent_env_for_agentic_surfaces(surfaces)
+    # --pii-llm-model / --chosen-ocr-model must control the Bedrock PII model and
+    # the cloud/hybrid VLM even though cli_redact's --llm_model_choice /
+    # --vlm_model_choice are not honoured on those routes (they read the
+    # CLOUD_LLM_PII_* / CLOUD_VLM_MODEL_CHOICE env vars at import). Set them
+    # before any tools.config import; restored after the runs.
+    env_prev: dict[str, str | None] = {}
+    if stack_overrides:
+        if (stack_overrides.pii_llm_model or "").strip():
+            env_prev.update(
+                _export_pii_llm_model_env(stack_overrides.pii_llm_model.strip())
+            )
+        vlm_model = (stack_overrides.chosen_ocr_model or "").strip()
+        if vlm_model and not _inference_server_ocr_route(stack_overrides):
+            env_prev.update(_export_vlm_model_env(vlm_model))
+    try:
+        return _run_benchmark_suite_inner(
+            gold_root=gold_root,
+            surfaces=surfaces,
+            orchestrator=orchestrator,
+            provider=provider,
+            model=model,
+            timeout_s=timeout_s,
+            suite_id=suite_id,
+            allow_fail=allow_fail,
+            fail_on_qa=fail_on_qa,
+            case_filter=case_filter,
+            stack_overrides=stack_overrides,
+            pii_method_by_case=pii_method_by_case,
+            repeat=repeat,
+        )
+    finally:
+        if env_prev:
+            _restore_env(env_prev)
+
+
+def _run_benchmark_suite_inner(
+    *,
+    gold_root: Path,
+    surfaces: set[SurfaceChoice],
+    orchestrator: str,
+    provider: str | None,
+    model: str | None,
+    timeout_s: float,
+    suite_id: str | None,
+    allow_fail: bool,
+    fail_on_qa: bool,
+    case_filter: str | None,
+    stack_overrides: BenchmarkStackOverrides | None = None,
+    pii_method_by_case: dict[str, str] | None = None,
+    repeat: int = 1,
+) -> tuple[dict[str, Any], int]:
     # After agent.env is applied: if the judge's preferred DEEPEVAL_OPENAI_BASE_URL is
     # unreachable from the host but AGENT_LLAMA_BASE_URL is, use the latter.
     _repair_deepeval_openai_base_url_for_host(
@@ -2558,21 +2696,39 @@ def main(argv: list[str] | None = None) -> int:
                 or None
             ),
         )
-        envelope, code = run_benchmark_suite(
-            gold_root=gold_root,
-            surfaces=surfaces,
-            orchestrator=args.orchestrator,
-            provider=args.provider,
-            model=args.model,
-            timeout_s=args.timeout_s,
-            suite_id=args.suite_id,
-            allow_fail=bool(args.allow_fail),
-            fail_on_qa=bool(args.fail_on_qa),
-            case_filter=args.case_filter,
-            stack_overrides=stack_overrides,
-            pii_method_by_case=pii_method_by_case,
-            repeat=max(1, int(args.repeat)),
+        # Export the Bedrock PII model and cloud/hybrid VLM model env vars before
+        # anything in this process imports tools.config (its constants bind at
+        # import; load_dotenv with override=False keeps a real env var over
+        # config/app_config.env).
+        env_prev: dict[str, str | None] = {}
+        if stack_overrides and (stack_overrides.pii_llm_model or "").strip():
+            env_prev.update(
+                _export_pii_llm_model_env(stack_overrides.pii_llm_model.strip())
+            )
+        vlm_model = (
+            (stack_overrides.chosen_ocr_model or "").strip() if stack_overrides else ""
         )
+        if vlm_model and not _inference_server_ocr_route(stack_overrides):
+            env_prev.update(_export_vlm_model_env(vlm_model))
+        try:
+            envelope, code = run_benchmark_suite(
+                gold_root=gold_root,
+                surfaces=surfaces,
+                orchestrator=args.orchestrator,
+                provider=args.provider,
+                model=args.model,
+                timeout_s=args.timeout_s,
+                suite_id=args.suite_id,
+                allow_fail=bool(args.allow_fail),
+                fail_on_qa=bool(args.fail_on_qa),
+                case_filter=args.case_filter,
+                stack_overrides=stack_overrides,
+                pii_method_by_case=pii_method_by_case,
+                repeat=max(1, int(args.repeat)),
+            )
+        finally:
+            if env_prev:
+                _restore_env(env_prev)
     except FileNotFoundError as exc:
         print(str(exc), file=sys.stderr)
         return 2

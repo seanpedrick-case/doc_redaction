@@ -213,3 +213,35 @@ def test_deterministic_gates_no_gold_fallback_in_real_runs(tmp_path):
     assert summary.exit_code == 2
     assert any("Missing review CSV" in m for m in summary.messages)
     assert not (run / "gold_geometry.json").exists()
+
+
+def test_discover_artifacts_finds_page_ranged_suffixes(tmp_path):
+    """Page-ranged runs write ``*_review_file_1_1.csv`` / ``*_redacted_1_1.pdf``;
+    discovery must still find them or the geometry compare is skipped."""
+    from run_agent_regression import discover_artifacts
+
+    (tmp_path / "Doc_review_file_1_1.csv").write_text("x", encoding="utf-8")
+    (tmp_path / "Doc_redacted_1_1.pdf").write_text("x", encoding="utf-8")
+    (tmp_path / "Doc_ocr_results_with_words_textract_1_1.csv").write_text(
+        "x", encoding="utf-8"
+    )
+    found = discover_artifacts(tmp_path)
+    assert (
+        found["review_csv"] is not None
+        and found["review_csv"].name == "Doc_review_file_1_1.csv"
+    )
+    assert (
+        found["redacted_pdf"] is not None
+        and found["redacted_pdf"].name == "Doc_redacted_1_1.pdf"
+    )
+    assert found["ocr_words_csv"] is not None
+
+    # unsuffixed names still win when both exist (newest mtime)
+    import os
+    import time
+
+    plain = tmp_path / "Doc_review_file.csv"
+    plain.write_text("x", encoding="utf-8")
+    os.utime(plain, (time.time() + 10, time.time() + 10))
+    found = discover_artifacts(tmp_path)
+    assert found["review_csv"].name == "Doc_review_file.csv"
