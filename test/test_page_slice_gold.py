@@ -15,7 +15,9 @@ if str(_EVAL) not in sys.path:
 from page_slice_gold import slice_case  # noqa: E402
 
 
-def _make_case(tmp_path: Path, pages_review=(1, 2, 3), pages_ocr=(1, 2, 3), pmin=0, pmax=0) -> Path:
+def _make_case(
+    tmp_path: Path, pages_review=(1, 2, 3), pages_ocr=(1, 2, 3), pmin=0, pmax=0
+) -> Path:
     case = tmp_path / "my_case"
     case.mkdir()
     (case / "app_eval_settings.json").write_text(
@@ -24,12 +26,39 @@ def _make_case(tmp_path: Path, pages_review=(1, 2, 3), pages_ocr=(1, 2, 3), pmin
     (case / "manifest.json").write_text(
         json.dumps({"case_id": "my_case"}), encoding="utf-8"
     )
-    with (case / "ideal_review_file.csv").open("w", encoding="utf-8-sig", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=["image", "page", "label", "xmin", "ymin", "xmax", "ymax", "text"])
+    with (case / "ideal_review_file.csv").open(
+        "w", encoding="utf-8-sig", newline=""
+    ) as fh:
+        w = csv.DictWriter(
+            fh,
+            fieldnames=[
+                "image",
+                "page",
+                "label",
+                "xmin",
+                "ymin",
+                "xmax",
+                "ymax",
+                "text",
+            ],
+        )
         w.writeheader()
         for p in pages_review:
-            w.writerow({"image": "img", "page": p, "label": "NAME", "xmin": 0, "ymin": 0, "xmax": 1, "ymax": 1, "text": "x"})
-    with (case / "ocr_results_with_words.csv").open("w", encoding="utf-8-sig", newline="") as fh:
+            w.writerow(
+                {
+                    "image": "img",
+                    "page": p,
+                    "label": "NAME",
+                    "xmin": 0,
+                    "ymin": 0,
+                    "xmax": 1,
+                    "ymax": 1,
+                    "text": "x",
+                }
+            )
+    with (case / "ocr_results_with_words.csv").open(
+        "w", encoding="utf-8-sig", newline=""
+    ) as fh:
         w = csv.DictWriter(fh, fieldnames=["page", "line", "word_text"])
         w.writeheader()
         for p in pages_ocr:

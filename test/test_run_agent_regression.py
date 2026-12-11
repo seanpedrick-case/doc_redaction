@@ -222,14 +222,24 @@ def test_discover_artifacts_finds_page_ranged_suffixes(tmp_path):
 
     (tmp_path / "Doc_review_file_1_1.csv").write_text("x", encoding="utf-8")
     (tmp_path / "Doc_redacted_1_1.pdf").write_text("x", encoding="utf-8")
-    (tmp_path / "Doc_ocr_results_with_words_textract_1_1.csv").write_text("x", encoding="utf-8")
+    (tmp_path / "Doc_ocr_results_with_words_textract_1_1.csv").write_text(
+        "x", encoding="utf-8"
+    )
     found = discover_artifacts(tmp_path)
-    assert found["review_csv"] is not None and found["review_csv"].name == "Doc_review_file_1_1.csv"
-    assert found["redacted_pdf"] is not None and found["redacted_pdf"].name == "Doc_redacted_1_1.pdf"
+    assert (
+        found["review_csv"] is not None
+        and found["review_csv"].name == "Doc_review_file_1_1.csv"
+    )
+    assert (
+        found["redacted_pdf"] is not None
+        and found["redacted_pdf"].name == "Doc_redacted_1_1.pdf"
+    )
     assert found["ocr_words_csv"] is not None
 
     # unsuffixed names still win when both exist (newest mtime)
-    import time, os
+    import os
+    import time
+
     plain = tmp_path / "Doc_review_file.csv"
     plain.write_text("x", encoding="utf-8")
     os.utime(plain, (time.time() + 10, time.time() + 10))

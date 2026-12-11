@@ -152,7 +152,18 @@ def test_empty_gold_and_empty_agent_is_perfect_match(tmp_path):
 
     from compare_review_csvs import compare_review_csvs
 
-    hdr = ["image", "page", "label", "color", "xmin", "ymin", "xmax", "ymax", "id", "text"]
+    hdr = [
+        "image",
+        "page",
+        "label",
+        "color",
+        "xmin",
+        "ymin",
+        "xmax",
+        "ymax",
+        "id",
+        "text",
+    ]
 
     def write(name, rows):
         p = tmp_path / name
@@ -163,7 +174,23 @@ def test_empty_gold_and_empty_agent_is_perfect_match(tmp_path):
         return p
 
     empty = write("empty.csv", [])
-    box = dict(zip(hdr, ["img", "1", "ADDRESS", "(0, 0, 0)", "0.1", "0.1", "0.2", "0.2", "id1", "U.S."]))
+    box = dict(
+        zip(
+            hdr,
+            [
+                "img",
+                "1",
+                "ADDRESS",
+                "(0, 0, 0)",
+                "0.1",
+                "0.1",
+                "0.2",
+                "0.2",
+                "id1",
+                "U.S.",
+            ],
+        )
+    )
     boxes = write("boxes.csv", [box])
 
     r = compare_review_csvs(empty, empty)

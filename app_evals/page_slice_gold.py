@@ -26,7 +26,9 @@ from pathlib import Path
 _SLICED_FILES = ("ideal_review_file.csv", "ocr_results_with_words.csv")
 
 
-def _page_range(case_dir: Path, page_min: int | None, page_max: int | None) -> tuple[int, int]:
+def _page_range(
+    case_dir: Path, page_min: int | None, page_max: int | None
+) -> tuple[int, int]:
     """Effective 1-based page range; (0, 0) means the whole document."""
     if page_min is not None or page_max is not None:
         return (page_min or 0, page_max or 0)
@@ -128,7 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--page-min", type=int, default=None, help="Override page_min.")
     parser.add_argument("--page-max", type=int, default=None, help="Override page_max.")
-    parser.add_argument("--dry-run", action="store_true", help="Report only; write nothing.")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Report only; write nothing."
+    )
     args = parser.parse_args(argv)
 
     gold_root = Path(args.gold_root).resolve()
@@ -154,7 +158,6 @@ def main(argv: list[str] | None = None) -> int:
         pmin, pmax = result["page_min"], result["page_max"]
         scope = f"pages {pmin}-{pmax}" if (pmin > 0 or pmax > 0) else "whole document"
         removed = sum(int(result[f]) for f in _SLICED_FILES)
-        action = "would slice" if args.dry_run else "sliced"
         print(
             f"  {case_dir.name}: {scope}; removed {removed} row(s)"
             + ("; manifest stamped" if result["manifest_changed"] else "")
