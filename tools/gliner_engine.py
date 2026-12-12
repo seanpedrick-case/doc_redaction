@@ -2,9 +2,10 @@
 GLiNER zero-shot NER engine for PII detection.
 
 Alternative to the Local (Presidio/spaCy) and AWS Comprehend PII methods.
-GLiNER takes natural-language entity labels, so the repo's FULL_ENTITY_LIST
+GLiNER takes entity labels at inference time, so the repo's FULL_ENTITY_LIST
 names are translated via GLINER_LABEL_MAP (see tools/config.py) and custom
-deny-list terms are passed through as their own labels.
+deny-list terms are passed through as their own labels. GLINER_LABEL_MAP uses
+the exact snake_case labels from the nvidia/nemotron-pii training dataset.
 
 Results are returned as presidio_analyzer RecognizerResult objects so the
 existing map_back_entity_results pipeline works unchanged.
