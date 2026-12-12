@@ -2329,6 +2329,225 @@ def run_verify_coverage(
     return json.dumps(payload, indent=2, default=str)
 
 
+_VLM_ENTITY_TAGS = {"CUSTOM_VLM_FACES", "CUSTOM_VLM_SIGNATURE"}
+
+
+def find_vlm_review_pages(
+    review_csv_relative_path: str,
+    *,
+    session_hash: str | None = None,
+) -> str:
+    """Deterministically scan a *_review_file.csv for VLM-entity rows.
+
+    Returns the sorted list of 1-based page numbers that contain
+    CUSTOM_VLM_FACES or CUSTOM_VLM_SIGNATURE rows, so the agent can run
+    Pass 2 VLM on exactly those pages without guessing.
+    """
+    import csv as _csv
+
+    try:
+        arts = _session_artifacts(session_hash)
+        if _path_arg_is_empty(review_csv_relative_path):
+            review_rel = arts.get("review_csv_relative_path") or next(
+                iter(_list_workspace_review_csvs(session_hash)), None
+            )
+            if not review_rel:
+                raise ValueError(
+                    "find_vlm_review_pages requires review_csv_relative_path "
+                    'as a plain string (e.g. "..._review_file.csv"), not {}.'
+                )
+        else:
+            review_rel = _coerce_relative_path(
+                review_csv_relative_path, label="review_csv_relative_path"
+            )
+        review_csv = _resolve_workspace_path(session_hash, review_rel)
+        if not review_csv.is_file():
+            raise FileNotFoundError(f"Review CSV not found: {review_csv}")
+
+        pages: set[int] = set()
+        entity_counts: dict[str, int] = {}
+        with open(review_csv, encoding="utf-8-sig", newline="") as fh:
+            reader = _csv.DictReader(fh)
+            for row in reader:
+                label = (row.get("label") or row.get("entity") or "").strip()
+                if label in _VLM_ENTITY_TAGS:
+                    entity_counts[label] = entity_counts.get(label, 0) + 1
+                    page_raw = (row.get("page") or row.get("page_number") or "").strip()
+                    try:
+                        pages.add(int(float(page_raw)))
+                    except (ValueError, TypeError):
+                        continue
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        return _tool_error_payload(
+            session_hash,
+            "find_vlm_review_pages",
+            str(exc),
+            extra={
+                "hint": (
+                    "find_vlm_review_pages args: review_csv_relative_path (required, "
+                    "plain string path to *_review_file.csv under the workspace)."
+                )
+            },
+            fix_example={
+                "review_csv_relative_path": "redact/doc/output_redact/doc_review_file.csv",
+            },
+        )
+    payload = {
+        "review_csv": str(review_csv),
+        "pages_with_vlm_entities": sorted(pages),
+        "entity_row_counts": entity_counts,
+        "total_pages_flagged": len(pages),
+    }
+    _clear_tool_errors(session_hash, "find_vlm_review_pages")
+    return json.dumps(payload, indent=2, default=str)
+
+
+def vlm_page_review(
+    pdf_relative_path: str,
+    page_numbers,
+    *,
+    session_hash: str | None = None,
+    review_csv_relative_path: str | None = None,
+    focus: str | None = None,
+) -> str:
+    """Pass 2: render page PNG(s) and ask the VLM to verify redaction boxes.
+
+    Calls the OpenAI-compatible VLM at AGENT_VLM_BASE_URL (default
+    http://llama-inference:8080) with AGENT_VLM_MODEL. Returns a JSON summary
+    of per-page VLM findings.
+    """
+    import base64 as _b64
+
+    try:
+        pdf_path = _resolve_workspace_pdf(session_hash, pdf_relative_path)
+        if isinstance(page_numbers, str):
+            page_numbers = [
+                p.strip() for p in page_numbers.replace(",", " ").split() if p.strip()
+            ]
+        pages = sorted({int(p) for p in (page_numbers or [])})
+        if not pages:
+            raise ValueError(
+                "page_numbers must be a non-empty list of 1-based page numbers."
+            )
+
+        vlm_base = (
+            os.environ.get("AGENT_VLM_BASE_URL") or "http://llama-inference:8080"
+        ).rstrip("/")
+        vlm_model = os.environ.get("AGENT_VLM_MODEL") or ""
+        if not vlm_model:
+            raise ValueError(
+                "AGENT_VLM_MODEL is not set — cannot run vlm_page_review. "
+                "Set it to the VLM model name served at AGENT_VLM_BASE_URL."
+            )
+
+        import fitz  # PyMuPDF
+
+        doc = fitz.open(str(pdf_path))
+        try:
+            max_page = doc.page_count
+            results = []
+            for page_no in pages:
+                if page_no < 1 or page_no > max_page:
+                    results.append(
+                        {
+                            "page": page_no,
+                            "error": f"page out of range (1–{max_page})",
+                        }
+                    )
+                    continue
+                page = doc.load_page(page_no - 1)
+                pix = page.get_pixmap(dpi=150)
+                png_bytes = pix.tobytes("png")
+                b64 = _b64.b64encode(png_bytes).decode("ascii")
+
+                prompt = (
+                    "You are verifying redaction boxes on a document page image. "
+                    "Redaction boxes are drawn as solid black rectangles. "
+                    "Check whether every black box fully covers the sensitive content "
+                    "it is meant to hide (face, signature, name, etc.) with no visible "
+                    "edges of the underlying content peeking out. "
+                    "Report: (1) any box that is misplaced, too small, or does not fully "
+                    "cover its target; (2) any sensitive content visible outside boxes. "
+                    'Reply in compact JSON: {"page": N, "issues": [...], '
+                    '"boxes_ok": true|false}.'
+                )
+                if focus:
+                    prompt += f" Focus especially on: {focus}."
+                if review_csv_relative_path:
+                    prompt += (
+                        f" The review CSV at {review_csv_relative_path} lists the "
+                        "proposed boxes; compare the rendered boxes against it."
+                    )
+
+                import httpx as _httpx
+
+                with _httpx.Client(timeout=600.0) as client:
+                    resp = client.post(
+                        f"{vlm_base}/v1/chat/completions",
+                        json={
+                            "model": vlm_model,
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {"type": "text", "text": prompt},
+                                        {
+                                            "type": "image_url",
+                                            "image_url": {
+                                                "url": f"data:image/png;base64,{b64}"
+                                            },
+                                        },
+                                    ],
+                                }
+                            ],
+                            "temperature": 0.0,
+                            "max_tokens": 2048,
+                        },
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                content = ""
+                try:
+                    content = data["choices"][0]["message"]["content"]
+                except (KeyError, IndexError, TypeError):
+                    content = json.dumps(data)
+                results.append({"page": page_no, "vlm_response": content})
+        finally:
+            doc.close()
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        return _tool_error_payload(
+            session_hash,
+            "vlm_page_review",
+            str(exc),
+            extra={
+                "hint": (
+                    "vlm_page_review args: pdf_relative_path (source PDF), "
+                    "page_numbers (list of 1-based pages). Requires AGENT_VLM_BASE_URL "
+                    "and AGENT_VLM_MODEL env vars pointing at an OpenAI-compatible VLM."
+                )
+            },
+            fix_example={
+                "pdf_relative_path": "doc.pdf",
+                "page_numbers": [1, 3],
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 — keep LangGraph tool node alive
+        return _tool_error_payload(
+            session_hash,
+            "vlm_page_review",
+            f"{type(exc).__name__}: {exc}",
+        )
+    payload = {
+        "pdf": str(pdf_path),
+        "pages_reviewed": pages,
+        "vlm_model": vlm_model,
+        "vlm_base_url": vlm_base,
+        "results": results,
+    }
+    _clear_tool_errors(session_hash, "vlm_page_review")
+    return json.dumps(payload, indent=2, default=str)
+
+
 def build_langgraph_tools(session_hash: str | None):
     """Return LangChain tools bound to *session_hash* workspace."""
     from langchain_core.tools import StructuredTool
@@ -2576,5 +2795,38 @@ def build_langgraph_tools(session_hash: str | None):
                 'Flat args only: {"relative_path": "fix_review.py"}.'
             ),
             func=_run_workspace_python_script,
+        ),
+        StructuredTool.from_function(
+            name="find_vlm_review_pages",
+            description=(
+                "Pass 2 prep: deterministically scan a *_review_file.csv for "
+                "CUSTOM_VLM_FACES / CUSTOM_VLM_SIGNATURE rows and return the sorted "
+                "list of 1-based page numbers that contain them. "
+                "Call this after Pass 1 doc_redact to know exactly which pages need "
+                "VLM visual verification. "
+                'Flat args: {"review_csv_relative_path": "..._review_file.csv"}.'
+            ),
+            func=lambda review_csv_relative_path: find_vlm_review_pages(
+                review_csv_relative_path, session_hash=session_hash
+            ),
+        ),
+        StructuredTool.from_function(
+            name="vlm_page_review",
+            description=(
+                "Pass 2: render page PNG(s) from a PDF and ask the VLM "
+                "(AGENT_VLM_BASE_URL / AGENT_VLM_MODEL) to verify that redaction "
+                "boxes fully cover faces/signatures/PII with no edges peeking out. "
+                "Use after find_vlm_review_pages to check flagged pages, or on "
+                "pages_flagged_for_vlm from verify_coverage. "
+                'Flat args: {"pdf_relative_path": "doc.pdf", "page_numbers": [1, 3]}. '
+                'Optional: review_csv_relative_path, focus (e.g. "faces, signatures").'
+            ),
+            func=lambda pdf_relative_path, page_numbers, review_csv_relative_path=None, focus=None: vlm_page_review(
+                pdf_relative_path,
+                page_numbers,
+                session_hash=session_hash,
+                review_csv_relative_path=review_csv_relative_path,
+                focus=focus,
+            ),
         ),
     ]
