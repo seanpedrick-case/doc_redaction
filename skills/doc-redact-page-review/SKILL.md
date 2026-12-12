@@ -105,7 +105,7 @@ Follow modifications skill **Pass 1**: word OCR merge rules, line OCR for contex
 
 ## Pass 2 — Optional visual VLM (flagged pages only)
 
-Run only when user requests visual QA **or** Pass 1 coverage report lists `pages_flagged_for_vlm`.
+Run only when user requests visual QA **or** Pass 1 coverage report lists `pages_flagged_for_vlm` **or** the Pass 1 review CSV contains `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows (VLM-detected boxes may be slightly misplaced even when coverage passes).
 
 1. Use Pass 1 merged CSV + original PDF (or Pass 1 `*_redacted.pdf`).
 2. Render preview/redacted PNGs **only for flagged pages**.
