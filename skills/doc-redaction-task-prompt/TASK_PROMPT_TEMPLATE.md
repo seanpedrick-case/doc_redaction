@@ -77,7 +77,7 @@ Fill this in the summary markdown — **do not deliver without it** when `pass_s
 
 **Default: Pass 1 only.** Pass 1 must be sufficient for delivery unless Pass 2 criteria below are met after Pass 1 completes.
 
-**Do not run VLM on every page.** Do not spawn per-page VLM subagents unless I explicitly request Pass 2 or Pass 1 leaves pages in `pages_flagged_for_vlm`.
+**Do not run VLM on every page.** Do not spawn per-page VLM subagents unless I explicitly request Pass 2, Pass 1 leaves pages in `pages_flagged_for_vlm`, or the Pass 1 review CSV contains `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows.
 
 ---
 
@@ -121,6 +121,7 @@ Fill this in the summary markdown — **do not deliver without it** when `pass_s
 | Page has **`uncovered_terms`** for must-redact regex after Pass 1 fixes | Targeted Pass 2 on that page |
 | Page has **`text_layer_leaks`** or **`pixel_failures`** | Targeted Pass 2 on that page. If **`leak_likely_causes`** is `coord_mismatch_or_image_text` and **`pixel_failures` is empty**, prefer Pass 2 visual check over repeated full-span CSV boxes. |
 | Handwriting, stamps, signatures, or ink **absent from word OCR** and suspected to contain policy PII | Targeted Pass 2 on that page after noting why in the summary |
+| Pass 1 review CSV / coverage report shows **`CUSTOM_VLM_FACES`** or **`CUSTOM_VLM_SIGNATURE`** rows on a page | Targeted Pass 2 on that page — VLM-detected face/signature boxes are often slightly misplaced and verify_coverage may still count the page as pass |
 
 **Do not run Pass 2 for:**
 
@@ -213,7 +214,7 @@ After chunked redact: merge review CSVs with **`combine_review_csvs`** (Agent AP
 4. Prune suspicious rows → re-verify until **`pass_with_cleanup: true`**.
 5. **One** `/review_apply` → post-apply verify with `redacted_pdf_path`.
 6. Optional: **`find_duplicate_pages`** — review one page per duplicate cluster, propagate CSV patterns.
-7. Pass 2 VLM **only** on `pages_flagged_for_vlm` or user-specified ranges — **never** full-document visual sweep.
+7. Pass 2 VLM **only** on `pages_flagged_for_vlm`, user-specified ranges, or pages with `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows — **never** full-document visual sweep.
 
 ### Resume checkpoints
 

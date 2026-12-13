@@ -31,6 +31,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa
 from redaction_langgraph.graph import build_redaction_agent  # noqa: E402
 from redaction_langgraph.llm_errors import (  # noqa: E402
     is_context_overflow_error,
+    is_malformed_tool_call_response_error,
     is_tool_call_json_parse_error,
 )
 from redaction_langgraph.message_context import (  # noqa: E402
@@ -424,9 +425,9 @@ class LangGraphAgentRuntime(AgentRuntime):
                                         raise
                                     continue
 
-                                if (
-                                    not tool_json_retried
-                                    and is_tool_call_json_parse_error(exc)
+                                if not tool_json_retried and (
+                                    is_tool_call_json_parse_error(exc)
+                                    or is_malformed_tool_call_response_error(exc)
                                 ):
                                     tool_json_retried = True
                                     _rollback_round()

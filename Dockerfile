@@ -93,6 +93,14 @@ elif [ "$INSTALL_VLM" = "True" ] && [ "$TORCH_GPU_ENABLED" = "True" ]; then \
     pip install --verbose --no-cache-dir --target=/install "optimum>=2.3.0,<3"; \
 fi
 
+# Optionally install the GLiNER zero-shot PII detection package (SHOW_GLINER_PII_OPTIONS=True).
+ARG INSTALL_GLINER=False
+ENV INSTALL_GLINER=${INSTALL_GLINER}
+
+RUN if [ "$INSTALL_GLINER" = "True" ] || [ "$INSTALL_GLINER" = "true" ] || [ "$INSTALL_GLINER" = "1" ]; then \
+    pip install --verbose --no-cache-dir --target=/install "gliner>=0.2.21,<1"; \
+fi
+
 # ===================================================================
 # Stage 2: A common base for both Lambda and Gradio
 # ===================================================================

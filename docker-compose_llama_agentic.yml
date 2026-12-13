@@ -186,6 +186,7 @@ x-redaction-app-build: &redaction-app-build
       - PADDLE_GPU_ENABLED=True
       - INSTALL_PADDLEOCR=True
       - INSTALL_APP_EVAL=${INSTALL_APP_EVAL:-0}
+      - INSTALL_GLINER=${INSTALL_GLINER:-1}
   shm_size: '8gb'
   deploy:
     resources:
@@ -720,6 +721,8 @@ services:
       - "-1"
       - --ctx-size
       - "131072" # "262144"
+      # - --tensor-split
+      # - "24,14"
       - --load-mode
       - "mmap"
       - --lazy-mode
@@ -806,6 +809,7 @@ services:
         - PADDLE_GPU_ENABLED=True
         - INSTALL_PADDLEOCR=True
         - INSTALL_APP_EVAL=${INSTALL_APP_EVAL:-0}
+        - INSTALL_GLINER=${INSTALL_GLINER:-1}
     shm_size: '8gb'
     depends_on:
       qwen36-35b_q4_gguf:
@@ -836,6 +840,7 @@ services:
       - SHOW_PADDLE_MODEL_OPTIONS=True
       - SHOW_LOCAL_OCR_MODEL_OPTIONS=True
       - SHOW_LOCAL_PII_DETECTION_OPTIONS=True
+      - SHOW_GLINER_PII_OPTIONS=True
       - SHOW_INFERENCE_SERVER_PII_OPTIONS=True
       - SHOW_INFERENCE_SERVER_VLM_OPTIONS=True
       - SHOW_HYBRID_MODELS=True

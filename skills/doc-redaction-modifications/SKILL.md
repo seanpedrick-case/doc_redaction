@@ -208,6 +208,7 @@ Run **after Pass 1** has produced reviewed outputs. Checks whether black boxes m
 - User explicitly requests visual / VLM check of all pages or a page range.
 - **`pages_flagged_for_vlm`** from coverage report after Pass 1 (preferred — targeted, not full doc). These are **policy/visual** failures only (`uncovered_terms`, text leaks, pixel failures) — **not** pages that only have suspicious short OCR rows (use prune instead).
 - Pass 1 text/coverage verification inconclusive on scanned pages (handwriting, stamps, OCR-blind ink).
+- Pass 1 review CSV contains **`CUSTOM_VLM_FACES`** or **`CUSTOM_VLM_SIGNATURE`** rows on a page — VLM-detected face/signature boxes are often slightly misplaced and `verify_coverage` may still count the page as a pass. Run targeted Pass 2 on those pages to visually confirm the boxes cover the face/signature.
 
 ### When to skip Pass 2
 

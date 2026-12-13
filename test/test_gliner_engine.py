@@ -21,8 +21,8 @@ class FakeGLiNER:
     """Minimal stand-in for gliner.GLiNER: finds fixed phrases per label."""
 
     PHRASES = {
-        "person name": "John Smith",
-        "email address": "john@example.com",
+        "first_name": "John Smith",
+        "email": "john@example.com",
     }
 
     def predict_entities(self, text, labels, threshold=0.5):
@@ -63,9 +63,10 @@ def test_gliner_option_wiring():
 
 def test_label_map_translation():
     labels = gliner_labels_for_entities(["PERSON", "EMAIL_ADDRESS", "CUSTOM_VLM_FACES"])
-    # Presidio-style aliases map to the Comprehend-based GLiNER labels
-    assert "person name" in labels
-    assert "email address" in labels
+    # Presidio-style aliases map to the nemotron-pii training labels (snake_case)
+    assert "first_name" in labels
+    assert "last_name" in labels
+    assert "email" in labels
     # CUSTOM_VLM_* entities are handled by the VLM path, not text NER
     assert not any("custom_vlm" in label for label in labels)
 
@@ -75,10 +76,11 @@ def test_comprehend_style_entity_names():
     labels = gliner_labels_for_entities(
         ["NAME", "EMAIL", "PHONE", "UK_NATIONAL_INSURANCE_NUMBER"]
     )
-    assert "person name" in labels
-    assert "email address" in labels
-    assert "phone number" in labels
-    assert "national insurance number" in labels
+    assert "first_name" in labels
+    assert "last_name" in labels
+    assert "email" in labels
+    assert "phone_number" in labels
+    assert "national_id" in labels
 
 
 def test_unknown_entity_passes_through_as_label():
@@ -90,7 +92,7 @@ def test_custom_terms_registered_as_labels():
     set_gliner_custom_terms(["SecretProject", ""])
     labels = gliner_labels_for_entities(["PERSON"])
     assert "SecretProject" in labels
-    assert "person name" in labels
+    assert "first_name" in labels
 
 
 def test_analyze_returns_recognizer_results_with_global_offsets():
