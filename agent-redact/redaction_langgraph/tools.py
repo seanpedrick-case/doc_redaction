@@ -1950,7 +1950,11 @@ def run_workspace_python_script(
         [sys.executable, str(path)],
         cwd=str(path.parent),
         capture_output=True,
-        text=True,
+        # UTF-8 with replacement: script output can contain non-cp1252 bytes
+        # (e.g. Cyrillic from the document) which would otherwise crash the
+        # subprocess reader thread with UnicodeDecodeError on Windows hosts.
+        encoding="utf-8",
+        errors="replace",
         timeout=_MAX_SCRIPT_SECONDS,
         check=False,
     )
