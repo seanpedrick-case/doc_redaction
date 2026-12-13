@@ -252,6 +252,12 @@ def _apply_llm_base_url_env(
         return
     os.environ["AGENT_LLAMA_BASE_URL"] = value
     _flag_set("AGENT_LLAMA_BASE_URL")
+    # Pass 2 VLM tool (vlm_page_review) reads AGENT_VLM_BASE_URL and appends
+    # /v1/chat/completions itself. Default it to the same host-reachable inference
+    # server as the agent LLM (stripping a trailing /v1); an explicitly set
+    # AGENT_VLM_BASE_URL (e.g. the in-network llama-inference alias in Docker) wins.
+    vlm_base = value[:-3] if value.endswith("/v1") else value
+    os.environ.setdefault("AGENT_VLM_BASE_URL", vlm_base)
     if force_openai_base_url:
         os.environ["DEEPEVAL_OPENAI_BASE_URL"] = value
         _flag_set("DEEPEVAL_OPENAI_BASE_URL")

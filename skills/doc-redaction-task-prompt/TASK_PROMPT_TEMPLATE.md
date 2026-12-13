@@ -33,7 +33,7 @@ Redact and review **`{FILE_NAME}`** from **`{INPUT_PATH}`**.
 | **1 — Initial redaction** | `doc-redaction-app` | `skills/doc-redaction-app/SKILL.md` | First: `/doc_redact`, download artifacts to `{OUTPUT_BASE}output_redact/` |
 | **2 — Pass 1 review** | `doc-redaction-modifications` | `skills/doc-redaction-modifications/SKILL.md` | CSV edits, `verify_redaction_coverage`, suspicious-row prune, `/review_apply`, post-apply checks |
 | **3 — Parallel Pass 1 (optional)** | `doc-redact-page-review` | `skills/doc-redact-page-review/SKILL.md` | **Only if** `{PAGE_RANGE}` is large and you split Pass 1 across subagents; parent still merges and applies **once** |
-| **Pass 2 VLM (optional)** | `doc-redaction-modifications` § Pass 2 | same file | **Only if** Pass 2 criteria below are met — not for initial review |
+| **Pass 2 VLM (required when triggered)** | `doc-redaction-modifications` § Pass 2 | same file | **Mandatory if** any Pass 2 trigger below fires (incl. `CUSTOM_VLM_FACES`/`CUSTOM_VLM_SIGNATURE` rows, `pages_flagged_for_vlm`) — not for initial review |
 
 **Rules:**
 
@@ -75,9 +75,9 @@ Fill this in the summary markdown — **do not deliver without it** when `pass_s
 
 ### Two-pass model (Pass 1 is the deliverable)
 
-**Default: Pass 1 only.** Pass 1 must be sufficient for delivery unless Pass 2 criteria below are met after Pass 1 completes.
+**Default: Pass 1 only.** Pass 1 must be sufficient for delivery unless a Pass 2 trigger below is met after Pass 1 completes — the deterministic triggers (`pages_flagged_for_vlm`, `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows) are **mandatory**, not optional.
 
-**Do not run VLM on every page.** Do not spawn per-page VLM subagents unless I explicitly request Pass 2, Pass 1 leaves pages in `pages_flagged_for_vlm`, or the Pass 1 review CSV contains `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows.
+**Do not run VLM on every page.** Do not spawn per-page VLM subagents on all pages — but when I explicitly request Pass 2, Pass 1 leaves pages in `pages_flagged_for_vlm`, or the Pass 1 review CSV contains `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows, targeted Pass 2 on those pages is **required before you finish**.
 
 ---
 
@@ -104,24 +104,24 @@ Fill this in the summary markdown — **do not deliver without it** when `pass_s
    - Post-apply coverage: **`pass_strict: true`** (required unless **Delivery exception** table in summary is filled — see anti-confusion rules)
    - Practitioner / allow-list names not over-redacted (per user requirements)
    - Deliverable PDF is **post-apply** `*_redacted.pdf` under **`{OUTPUT_BASE}review/output_review_final/`**
-   - Write a brief summary markdown under **`{OUTPUT_BASE}review/`** (what was done, coverage results, any pages still needing optional Pass 2 or user sign-off)
+   - Write a brief summary markdown under **`{OUTPUT_BASE}review/`** (what was done, coverage results, Pass 2 VLM results for any triggered pages, any pages still needing user sign-off)
 
 **Hard gates:** (1) deliverable = post-apply `*_redacted.pdf` only via `/review_apply`; (2) `pass_strict: true` required unless you fill the Delivery exception table; (3) at most two `/review_apply` calls total in Pass 1; (4) batch CSV fixes — no apply-per-row loops; (5) PyMuPDF may only help write CSV rows, not replace `/review_apply`.
 
 ---
 
-### Pass 2 (optional — strict gate)
+### Pass 2 (required when a deterministic trigger fires — strict gate)
 
-**Do not start Pass 2 unless one of the following is true:**
+**Start Pass 2 when ANY of the following is true** — the deterministic triggers (bold rows) are **mandatory**, not optional:
 
 | Criterion | Action |
 |-----------|--------|
 | I explicitly ask for visual / VLM review | Run Pass 2 only on pages or range I specify, or on `pages_flagged_for_vlm` if I say “flagged pages only” |
-| Post-apply coverage lists **`pages_flagged_for_vlm`** | VLM **only those pages** (sequential, max 1 concurrent on local VLM) |
+| Post-apply coverage lists **`pages_flagged_for_vlm`** | **Mandatory:** VLM **only those pages** (sequential, max 1 concurrent on local VLM) |
 | Page has **`uncovered_terms`** for must-redact regex after Pass 1 fixes | Targeted Pass 2 on that page |
 | Page has **`text_layer_leaks`** or **`pixel_failures`** | Targeted Pass 2 on that page. If **`leak_likely_causes`** is `coord_mismatch_or_image_text` and **`pixel_failures` is empty**, prefer Pass 2 visual check over repeated full-span CSV boxes. |
 | Handwriting, stamps, signatures, or ink **absent from word OCR** and suspected to contain policy PII | Targeted Pass 2 on that page after noting why in the summary |
-| Pass 1 review CSV / coverage report shows **`CUSTOM_VLM_FACES`** or **`CUSTOM_VLM_SIGNATURE`** rows on a page | Targeted Pass 2 on that page — VLM-detected face/signature boxes are often slightly misplaced and verify_coverage may still count the page as pass |
+| Pass 1 review CSV / coverage report shows **`CUSTOM_VLM_FACES`** or **`CUSTOM_VLM_SIGNATURE`** rows on a page | **Mandatory:** targeted Pass 2 on that page — VLM-detected face/signature boxes are often slightly misplaced and verify_coverage may still count the page as pass. Never finish with these rows unchecked |
 
 **Do not run Pass 2 for:**
 

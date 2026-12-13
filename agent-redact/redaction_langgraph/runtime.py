@@ -503,7 +503,8 @@ class LangGraphAgentRuntime(AgentRuntime):
                         )
                     elif workflow_incomplete:
                         done_text = (
-                            "Agent finished (workflow incomplete — review_apply not run; "
+                            "Agent finished (workflow incomplete — Pass 1 review_apply "
+                            "and/or Pass 2 VLM check outstanding; "
                             "use **Send** to continue or restart the task)."
                         )
                     yield AgentStreamEvent(

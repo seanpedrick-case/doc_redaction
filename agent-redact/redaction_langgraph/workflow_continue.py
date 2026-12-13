@@ -18,6 +18,13 @@ Call the next required tool — do not stop after read_workspace_text or write_w
 Keep write_workspace_text / script bodies compact (prefer short Python that derives rows from OCR/CSV — avoid dozens of hard-coded dict literals).
 Tool args are flat strings: {"relative_path": "fix_review.py"} — never nested {"relative_path": {"relative_path": "..."}}."""
 
+_VLM_PASS2_CONTINUE_PROMPT = """Pass 1 (review_apply) is done, but the mandatory Pass 2 VLM verification is NOT. Continue now:
+1. find_vlm_review_pages on the final review CSV (the one review_apply used) to get pages_with_vlm_entities
+2. vlm_page_review on those pages, plus any pages in pages_flagged_for_vlm from the verify_coverage report
+3. If the VLM finds misplaced boxes: edit the review CSV once (write_workspace_text + run_workspace_python_script) and do at most ONE more review_apply, then re-verify
+Do not stop or claim completion until find_vlm_review_pages and (if pages exist) vlm_page_review have run."""
+
+
 _TOOL_CALL_JSON_RETRY_PROMPT = """Your previous tool call failed: the inference server could not parse the tool arguments as JSON (usually a truncated or unescaped string inside write_workspace_text content).
 
 Retry with a SHORT approach — do not paste a huge hard-coded row list into tool args:
@@ -239,6 +246,31 @@ def consecutive_python_writes_without_run(
     return path, count
 
 
+def vlm_pass2_satisfied(
+    tool_names: set[str],
+    tool_outputs: list[tuple[str, str]],
+) -> bool:
+    """True when the mandatory Pass 2 VLM check is done or provably unnecessary.
+
+    ``vlm_page_review`` called -> done (even if it errored, to avoid nudge
+    loops). Otherwise inspect the latest ``find_vlm_review_pages`` output: if it
+    lists ``pages_with_vlm_entities``, Pass 2 is outstanding; if it lists none
+    (or the output is unparseable), Pass 2 is satisfied.
+    """
+    if "vlm_page_review" in tool_names:
+        return True
+    if "find_vlm_review_pages" not in tool_names:
+        return False
+    for name, output in reversed(tool_outputs):
+        if name != "find_vlm_review_pages":
+            continue
+        data = _parse_write_workspace_payload(output)
+        if isinstance(data, dict):
+            return not data.get("pages_with_vlm_entities")
+        return True
+    return True
+
+
 def build_workflow_continue_prompt(
     tool_names_seen: set[str],
     tool_outputs: list[tuple[str, str]],
@@ -246,6 +278,10 @@ def build_workflow_continue_prompt(
     streak = identical_tool_error_streak(tool_outputs, min_streak=2)
     if streak:
         return build_identical_error_breaker_prompt(streak[0], tool_outputs)
+    if "review_apply" in tool_names_seen and not vlm_pass2_satisfied(
+        tool_names_seen, tool_outputs
+    ):
+        return _VLM_PASS2_CONTINUE_PROMPT
     script_path = pending_python_script(tool_names_seen, tool_outputs)
     if script_path:
         return (
@@ -349,7 +385,10 @@ def redaction_workflow_incomplete(
     if clarification_requested(outputs, assistant_text=assistant_text):
         return False
     if "review_apply" in tool_names:
-        return False
+        # Pass 1 applied, but the turn is only complete once the mandatory
+        # Pass 2 VLM check has run (or find_vlm_review_pages proved there are
+        # no VLM-entity pages).
+        return not vlm_pass2_satisfied(tool_names, outputs)
     if "doc_redact" in tool_names:
         return True
     if pending_python_script(tool_names, outputs):

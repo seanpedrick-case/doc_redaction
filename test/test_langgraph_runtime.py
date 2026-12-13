@@ -38,7 +38,36 @@ def test_incomplete_false_for_explore_only():
 
 def test_incomplete_pass1_doc_redact_without_apply():
     assert redaction_workflow_incomplete({"doc_redact"}, []) is True
-    assert redaction_workflow_incomplete({"doc_redact", "review_apply"}, []) is False
+    # review_apply alone is no longer "complete": Pass 2 VLM check must run first
+    # (or find_vlm_review_pages must prove there are no VLM-entity pages).
+    assert redaction_workflow_incomplete({"doc_redact", "review_apply"}, []) is True
+
+
+def test_incomplete_false_after_apply_once_pass2_done():
+    # vlm_page_review called -> Pass 2 done.
+    tools = {"doc_redact", "review_apply", "find_vlm_review_pages", "vlm_page_review"}
+    outputs = [
+        ("find_vlm_review_pages", json.dumps({"pages_with_vlm_entities": [1, 5]})),
+        ("vlm_page_review", json.dumps({"ok": True})),
+        ("review_apply", json.dumps({"ok": True})),
+    ]
+    assert redaction_workflow_incomplete(tools, outputs) is False
+    # find_vlm_review_pages reports no VLM pages -> Pass 2 satisfied.
+    tools2 = {"doc_redact", "review_apply", "find_vlm_review_pages"}
+    outputs2 = [
+        ("find_vlm_review_pages", json.dumps({"pages_with_vlm_entities": []})),
+        ("review_apply", json.dumps({"ok": True})),
+    ]
+    assert redaction_workflow_incomplete(tools2, outputs2) is False
+    # find_vlm_review_pages reports pages but vlm_page_review never ran -> still incomplete.
+    tools3 = {"doc_redact", "review_apply", "find_vlm_review_pages"}
+    outputs3 = [
+        ("find_vlm_review_pages", json.dumps({"pages_with_vlm_entities": [2, 7]})),
+        ("review_apply", json.dumps({"ok": True})),
+    ]
+    assert redaction_workflow_incomplete(tools3, outputs3) is True
+    prompt = build_workflow_continue_prompt(tools3, outputs3)
+    assert "find_vlm_review_pages" in prompt and "vlm_page_review" in prompt
 
 
 def test_incomplete_false_when_clarification_tool_used():
@@ -102,10 +131,12 @@ def test_incomplete_false_after_script_run_and_apply():
         "write_workspace_text",
         "run_workspace_python_script",
         "review_apply",
+        "find_vlm_review_pages",
     }
     outputs = [
         ("write_workspace_text", _write_out("fix_policy.py")),
         ("run_workspace_python_script", '{"ok": true}'),
+        ("find_vlm_review_pages", '{"pages_with_vlm_entities": []}'),
         ("review_apply", '{"ok": true}'),
     ]
     assert redaction_workflow_incomplete(tools, outputs) is False

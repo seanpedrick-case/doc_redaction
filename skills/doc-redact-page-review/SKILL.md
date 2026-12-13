@@ -1,6 +1,6 @@
 ---
 name: doc-redact-page-review
-description: "After initial redaction (doc-redaction-app): Pass 1 parallel per-page OCR/CSV review (subagents), merge, single /review_apply; optional Pass 2 VLM visual check after Pass 1 outputs."
+description: "After initial redaction (doc-redaction-app): Pass 1 parallel per-page OCR/CSV review (subagents), merge, single /review_apply; Pass 2 VLM visual check after Pass 1 outputs (mandatory when flagged/VLM-entity pages exist)."
 version: 1.4.1
 author: repo-maintained
 license: AGPL-3.0-only
@@ -10,7 +10,7 @@ license: AGPL-3.0-only
 
 1. **Initial redaction** — [`../doc-redaction-app/SKILL.md`](../doc-redaction-app/SKILL.md).
 2. **This skill** — orchestrate **Pass 1** (parallel per-page OCR/CSV review) → merge → **one** `/review_apply`.
-3. **Pass 2 (optional)** — visual VLM page checks **after** Pass 1 outputs; see [`../doc-redaction-modifications/SKILL.md`](../doc-redaction-modifications/SKILL.md) § Pass 2.
+3. **Pass 2 (mandatory on triggers)** — visual VLM page checks **after** Pass 1 outputs, required on `pages_flagged_for_vlm` / `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` pages; see [`../doc-redaction-modifications/SKILL.md`](../doc-redaction-modifications/SKILL.md) § Pass 2.
 4. **Mechanics** (CSV, word/line OCR, preview, apply, VLM details) — modifications skill.
 
 ## Two-pass model (orchestration view)
@@ -24,7 +24,7 @@ license: AGPL-3.0-only
 
 ## Goal
 
-User gives a **folder** of a completed run, a **page range**, and **review rules**. Parent spawns **Pass 1 children (one page each)**. Children return JSON deltas; parent **merges** full `*_review_file.csv`, **one** `/review_apply`, text verify. Optional **Pass 2** VLM after that.
+User gives a **folder** of a completed run, a **page range**, and **review rules**. Parent spawns **Pass 1 children (one page each)**. Children return JSON deltas; parent **merges** full `*_review_file.csv`, **one** `/review_apply`, text verify. **Pass 2** VLM after that — mandatory on flagged/VLM-entity pages.
 
 ## Trigger
 
@@ -40,7 +40,7 @@ User gives a **folder** of a completed run, a **page range**, and **review rules
 | **Rules** | Removals, additions, phrases, false-positive policy, signatures |
 | **App URL** | Optional; e.g. `http://host.docker.internal:7861` |
 | **Output layout** | e.g. `output_review_p{N}/`, `output_review_final/` |
-| **Pass 2** | Optional VLM base URL; flag pages or full doc |
+| **Pass 2** | VLM base URL (required when triggered); flagged/VLM-entity pages first, or full doc only if user asks |
 
 ## Pass 1 — Discover files
 
@@ -99,13 +99,13 @@ Follow modifications skill **Pass 1**: word OCR merge rules, line OCR for contex
 
 - Re-run **`verify_redaction_coverage`** after apply with `redacted_pdf_path` for text-layer checks.
 - **Split container (Pi + separate redaction service):** pre-apply coverage on the **merged CSV downloaded locally** via CLI; post-apply coverage via **`POST /agent/verify_redaction_coverage`** with server paths from `/review_apply`. See [`../doc-redaction-modifications/SKILL.md`](../doc-redaction-modifications/SKILL.md) § Split-container verify.
-- Deliver when `pass_strict` is true. **`pages_flagged_for_vlm`** = policy/visual risk → optional Pass 2. **`pages_needing_csv_cleanup`** = run prune, not VLM.
+- Deliver when `pass_strict` is true **and** any Pass 2 triggers have been handled. **`pages_flagged_for_vlm`** = policy/visual risk → **mandatory** targeted Pass 2. **`pages_needing_csv_cleanup`** = run prune, not VLM.
 
 **Pass 1 deliverables:** per-page JSON/CSVs under `output_review_p{N}/`; coverage JSON; merged PDF/CSV under `output_review_final/`.
 
-## Pass 2 — Optional visual VLM (flagged pages only)
+## Pass 2 — Visual VLM (mandatory on flagged/VLM-entity pages)
 
-Run only when user requests visual QA **or** Pass 1 coverage report lists `pages_flagged_for_vlm` **or** the Pass 1 review CSV contains `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows (VLM-detected boxes may be slightly misplaced even when coverage passes).
+Run when the user requests visual QA **or** (deterministic triggers — **mandatory, not optional**) the Pass 1 coverage report lists `pages_flagged_for_vlm` **or** the Pass 1 review CSV contains `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows (VLM-detected boxes may be slightly misplaced even when coverage passes). Do not mark the task complete while any of those triggers are unhandled.
 
 1. Use Pass 1 merged CSV + original PDF (or Pass 1 `*_redacted.pdf`).
 2. Render preview/redacted PNGs **only for flagged pages**.
