@@ -714,15 +714,15 @@ services:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda13
     command:
       - -hf
-      - unsloth/Qwen4-35B-A3B-GGUF:UD-Q5_K_XL
+      - unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS
       - --mmproj-url
       - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-BF16.gguf
       - --n-gpu-layers
       - "-1"
       - --ctx-size
       - "131072" # "262144"
-      - --tensor-split
-      - "24,14"
+      # - --tensor-split
+      # - "24,14"
       - --load-mode
       - "mmap"
       - --lazy-mode
