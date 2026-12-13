@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import sys
@@ -11,6 +12,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _SHARED_DIR = Path(__file__).resolve().parent
 _AGENT_REDACT_ROOT = _SHARED_DIR.parent
@@ -282,6 +285,7 @@ def start_agent_prompt_event_worker(
             for event in runtime.prompt_events(prompt):
                 event_queue.put(event)
         except Exception as exc:
+            logger.exception("Agent turn failed: %s", exc)
             event_queue.put(
                 AgentStreamEvent(kind="error", text=str(exc), is_error=True)
             )

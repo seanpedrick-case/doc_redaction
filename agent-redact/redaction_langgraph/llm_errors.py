@@ -34,3 +34,16 @@ def is_tool_call_json_parse_error(exc: BaseException) -> bool:
         "json.exception.parse_error",
     )
     return any(marker in text for marker in markers)
+
+
+def is_malformed_tool_call_response_error(exc: BaseException) -> bool:
+    """True when the server returned a tool_call whose ``function`` is null.
+
+    llama.cpp occasionally emits a malformed chat completion (typically after a
+    truncated/oversized tool call) where a ``choices[].message.tool_calls[]``
+    entry has ``"function": null``. langchain-openai then raises
+    ``TypeError: 'NoneType' object is not subscriptable`` from
+    ``make_invalid_tool_call`` (``raw_tool_call["function"]["name"]``) while
+    building the invalid tool call — the error surfaces before any tool runs.
+    """
+    return "'nonetype' object is not subscriptable" in str(exc).lower()
