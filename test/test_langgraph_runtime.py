@@ -38,7 +38,36 @@ def test_incomplete_false_for_explore_only():
 
 def test_incomplete_pass1_doc_redact_without_apply():
     assert redaction_workflow_incomplete({"doc_redact"}, []) is True
-    assert redaction_workflow_incomplete({"doc_redact", "review_apply"}, []) is False
+    # review_apply alone is no longer "complete": Pass 2 VLM check must run first
+    # (or find_vlm_review_pages must prove there are no VLM-entity pages).
+    assert redaction_workflow_incomplete({"doc_redact", "review_apply"}, []) is True
+
+
+def test_incomplete_false_after_apply_once_pass2_done():
+    # vlm_page_review called -> Pass 2 done.
+    tools = {"doc_redact", "review_apply", "find_vlm_review_pages", "vlm_page_review"}
+    outputs = [
+        ("find_vlm_review_pages", json.dumps({"pages_with_vlm_entities": [1, 5]})),
+        ("vlm_page_review", json.dumps({"ok": True})),
+        ("review_apply", json.dumps({"ok": True})),
+    ]
+    assert redaction_workflow_incomplete(tools, outputs) is False
+    # find_vlm_review_pages reports no VLM pages -> Pass 2 satisfied.
+    tools2 = {"doc_redact", "review_apply", "find_vlm_review_pages"}
+    outputs2 = [
+        ("find_vlm_review_pages", json.dumps({"pages_with_vlm_entities": []})),
+        ("review_apply", json.dumps({"ok": True})),
+    ]
+    assert redaction_workflow_incomplete(tools2, outputs2) is False
+    # find_vlm_review_pages reports pages but vlm_page_review never ran -> still incomplete.
+    tools3 = {"doc_redact", "review_apply", "find_vlm_review_pages"}
+    outputs3 = [
+        ("find_vlm_review_pages", json.dumps({"pages_with_vlm_entities": [2, 7]})),
+        ("review_apply", json.dumps({"ok": True})),
+    ]
+    assert redaction_workflow_incomplete(tools3, outputs3) is True
+    prompt = build_workflow_continue_prompt(tools3, outputs3)
+    assert "find_vlm_review_pages" in prompt and "vlm_page_review" in prompt
 
 
 def test_incomplete_false_when_clarification_tool_used():
@@ -84,6 +113,33 @@ def test_incomplete_false_for_clarification_marker_in_assistant_text():
     assert redaction_workflow_incomplete(tools, [], assistant_text=text) is False
 
 
+def test_continue_prompt_escalates_after_script_exploration_streak():
+    from redaction_langgraph.workflow_continue import (
+        consecutive_script_runs_since_last_milestone,
+    )
+
+    outputs = [
+        ("doc_redact", '{"ok": true}'),
+        ("write_workspace_text", _write_out("inspect.py")),
+        ("run_workspace_python_script", '{"returncode": 0}'),
+        ("write_workspace_text", _write_out("dump.py")),
+        ("run_workspace_python_script", '{"returncode": 0}'),
+        ("write_workspace_text", _write_out("dump2.py")),
+        ("run_workspace_python_script", '{"returncode": 0}'),
+    ]
+    tools = {"doc_redact", "write_workspace_text", "run_workspace_python_script"}
+    assert consecutive_script_runs_since_last_milestone(outputs) == 3
+    assert redaction_workflow_incomplete(tools, outputs) is True
+    prompt = build_workflow_continue_prompt(tools, outputs)
+    assert "STOP exploring" in prompt
+    assert "verify_coverage" in prompt and "review_apply" in prompt
+    # Below the threshold the generic nudge is used instead.
+    outputs2 = outputs[:5]
+    assert consecutive_script_runs_since_last_milestone(outputs2) == 2
+    prompt2 = build_workflow_continue_prompt(tools, outputs2)
+    assert "STOP exploring" not in prompt2
+
+
 def test_incomplete_followup_pending_python_script():
     tools = {"list_workspace_files", "read_workspace_text", "write_workspace_text"}
     outputs = [
@@ -102,10 +158,12 @@ def test_incomplete_false_after_script_run_and_apply():
         "write_workspace_text",
         "run_workspace_python_script",
         "review_apply",
+        "find_vlm_review_pages",
     }
     outputs = [
         ("write_workspace_text", _write_out("fix_policy.py")),
         ("run_workspace_python_script", '{"ok": true}'),
+        ("find_vlm_review_pages", '{"pages_with_vlm_entities": []}'),
         ("review_apply", '{"ok": true}'),
     ]
     assert redaction_workflow_incomplete(tools, outputs) is False

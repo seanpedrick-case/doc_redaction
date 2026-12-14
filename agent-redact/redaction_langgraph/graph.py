@@ -67,15 +67,18 @@ explicitly asks to stop, or you paused with `CLARIFICATION_NEEDED:` / `request_c
 6. verify_coverage again on the **post-apply** *_redacted.pdf from review_apply
    (pass redacted_pdf_relative_path as that PDF only — never the review CSV; omit it for pre-apply)
 
-**Pass 2 (optional VLM visual verification — deterministic trigger):**
-After Pass 1 completes, run find_vlm_review_pages on the review CSV. If it returns
-pages_with_vlm_entities (pages containing CUSTOM_VLM_FACES or CUSTOM_VLM_SIGNATURE
-rows), call vlm_page_review on those pages to visually confirm the boxes fully cover
-faces/signatures (VLM-detected boxes are often slightly misplaced even when
-verify_coverage passes). Also run vlm_page_review on any pages in
-pages_flagged_for_vlm from the coverage report. If the VLM finds misplaced boxes,
-edit the review CSV (write_workspace_text + run_workspace_python_script) and do
-**at most one** additional review_apply, then re-verify.
+**Pass 2 (mandatory VLM visual verification when triggered — not optional):**
+After Pass 1 completes (review_apply done), you MUST run find_vlm_review_pages on the
+review CSV before finishing. If it returns pages_with_vlm_entities (pages containing
+CUSTOM_VLM_FACES or CUSTOM_VLM_SIGNATURE rows), you MUST call vlm_page_review on those
+pages to visually confirm the boxes fully cover faces/signatures (VLM-detected boxes
+are often slightly misplaced even when verify_coverage passes). Also run
+vlm_page_review on any pages in pages_flagged_for_vlm from the coverage report.
+Do not end the turn after review_apply while Pass 2 is outstanding — the harness
+will nudge you to continue. If the VLM finds misplaced boxes, edit the review CSV
+(write_workspace_text + run_workspace_python_script) and do **at most one**
+additional review_apply, then re-verify. If find_vlm_review_pages reports no VLM
+pages and no pages_flagged_for_vlm, Pass 2 is satisfied and you may finish.
 
 Do not stop after step 2 or after a failed verify_coverage — read tool errors, fix paths/CSV, and continue.
 Use workspace-relative paths with forward slashes ONLY — never absolute host paths (C:\\Users\\...) or raw
@@ -164,10 +167,11 @@ def build_redaction_agent(
 
 
 def graph_recursion_limit() -> int:
-    # Default 150: multi-tool redaction turns exhaust LangGraph's ReAct step budget
-    # quickly (surface as "Sorry, need more steps to process this request.").
-    raw = (os.environ.get("LANGGRAPH_RECURSION_LIMIT") or "150").strip()
+    # Default 300: multi-tool redaction turns (Pass 1 CSV edits + Pass 2 VLM checks)
+    # exhaust LangGraph's ReAct step budget quickly at lower limits (surface as
+    # "Sorry, need more steps to process this request.").
+    raw = (os.environ.get("LANGGRAPH_RECURSION_LIMIT") or "300").strip()
     try:
         return max(10, int(raw))
     except ValueError:
-        return 150
+        return 300
