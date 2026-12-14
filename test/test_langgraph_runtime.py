@@ -113,6 +113,33 @@ def test_incomplete_false_for_clarification_marker_in_assistant_text():
     assert redaction_workflow_incomplete(tools, [], assistant_text=text) is False
 
 
+def test_continue_prompt_escalates_after_script_exploration_streak():
+    from redaction_langgraph.workflow_continue import (
+        consecutive_script_runs_since_last_milestone,
+    )
+
+    outputs = [
+        ("doc_redact", '{"ok": true}'),
+        ("write_workspace_text", _write_out("inspect.py")),
+        ("run_workspace_python_script", '{"returncode": 0}'),
+        ("write_workspace_text", _write_out("dump.py")),
+        ("run_workspace_python_script", '{"returncode": 0}'),
+        ("write_workspace_text", _write_out("dump2.py")),
+        ("run_workspace_python_script", '{"returncode": 0}'),
+    ]
+    tools = {"doc_redact", "write_workspace_text", "run_workspace_python_script"}
+    assert consecutive_script_runs_since_last_milestone(outputs) == 3
+    assert redaction_workflow_incomplete(tools, outputs) is True
+    prompt = build_workflow_continue_prompt(tools, outputs)
+    assert "STOP exploring" in prompt
+    assert "verify_coverage" in prompt and "review_apply" in prompt
+    # Below the threshold the generic nudge is used instead.
+    outputs2 = outputs[:5]
+    assert consecutive_script_runs_since_last_milestone(outputs2) == 2
+    prompt2 = build_workflow_continue_prompt(tools, outputs2)
+    assert "STOP exploring" not in prompt2
+
+
 def test_incomplete_followup_pending_python_script():
     tools = {"list_workspace_files", "read_workspace_text", "write_workspace_text"}
     outputs = [
