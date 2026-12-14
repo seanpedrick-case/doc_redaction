@@ -44,6 +44,7 @@ from tools.config import (
     REVIEW_OVERLAY_MAX_FILE_BYTES,
     REVIEW_OVERLAY_MAX_PIXELS,
     TWO_PASS_REVIEW_PDF_LOW_MEMORY,
+    USE_GUI_BOX_COLOURS_FOR_OUTPUTS,
     USE_POLARS_FOR_REVIEW,
 )
 from tools.file_conversion import (
@@ -3921,7 +3922,13 @@ def apply_redactions_to_review_df_and_files(
 
                         coords = [xmin, ymin, xmax, ymax]
 
-                        fill = img_annotation_box["color"]
+                        # Match the PDF output path: when USE_GUI_BOX_COLOURS_FOR_OUTPUTS
+                        # is False, every box is drawn with CUSTOM_BOX_COLOUR (manually
+                        # added boxes otherwise keep the annotator's default black).
+                        if USE_GUI_BOX_COLOURS_FOR_OUTPUTS:
+                            fill = img_annotation_box.get("color", CUSTOM_BOX_COLOUR)
+                        else:
+                            fill = CUSTOM_BOX_COLOUR
 
                         # Parse color: may be (r,g,b) tuple/list or string like "(128, 128, 128)" / "[128 128 128]"
                         if not isinstance(fill, tuple):
