@@ -415,7 +415,11 @@ def _metrics_from_gate_summary(
         )
     elif gold_case_dir is not None:
         ideal = gold_case_dir / "ideal_review_file.csv"
-        if ideal.is_file():
+        if gate_summary.gold_geometry_skip_reason:
+            out.append(
+                _skipped("gold_geometry", gate_summary.gold_geometry_skip_reason)
+            )
+        elif ideal.is_file():
             out.append(
                 _skipped(
                     "gold_geometry",

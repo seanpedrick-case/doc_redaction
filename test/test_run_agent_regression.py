@@ -245,3 +245,64 @@ def test_discover_artifacts_finds_page_ranged_suffixes(tmp_path):
     os.utime(plain, (time.time() + 10, time.time() + 10))
     found = discover_artifacts(tmp_path)
     assert found["review_csv"].name == "Doc_review_file.csv"
+
+
+def _write_gold_with_boxes(gold, boxes_csv: str) -> None:
+    gold.mkdir(parents=True, exist_ok=True)
+    (gold / "ideal_review_file.csv").write_text(boxes_csv, encoding="utf-8")
+
+
+_BOXES_CSV = (
+    "image,page,label,color,xmin,ymin,xmax,ymax,id,text\n"
+    'img.png,1,CUSTOM,"(128, 128, 128)",0.1,0.1,0.2,0.2,abc,Friendship City\n'
+)
+_EMPTY_CSV = "image,page,label,color,xmin,ymin,xmax,ymax,id,text\n"
+
+
+def test_geometry_skip_when_gold_has_no_boxes(tmp_path) -> None:
+    from run_agent_regression import geometry_skip_reason
+
+    gold = tmp_path / "gold"
+    _write_gold_with_boxes(gold, _EMPTY_CSV)
+    run = tmp_path / "run"
+    run.mkdir()
+    reason = geometry_skip_reason(run, gold)
+    assert reason is not None and "no redaction boxes" in reason
+
+
+def test_geometry_skip_when_only_custom_entities(tmp_path) -> None:
+    import json as _json
+
+    from run_agent_regression import geometry_skip_reason
+
+    gold = tmp_path / "gold"
+    _write_gold_with_boxes(gold, _BOXES_CSV)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "app_eval_settings.json").write_text(
+        _json.dumps({"merged_entities": ["CUSTOM"]}), encoding="utf-8"
+    )
+    reason = geometry_skip_reason(run, gold)
+    assert reason is not None and "CUSTOM/CUSTOM_FUZZY-only" in reason
+
+
+def test_geometry_not_skipped_with_deny_list_or_other_entities(tmp_path) -> None:
+    import json as _json
+
+    from run_agent_regression import geometry_skip_reason
+
+    gold = tmp_path / "gold"
+    _write_gold_with_boxes(gold, _BOXES_CSV)
+    run = tmp_path / "run"
+    run.mkdir()
+    # CUSTOM only, but a deny list is present -> still scored
+    (run / "app_eval_settings.json").write_text(
+        _json.dumps({"merged_entities": ["CUSTOM"], "deny_list": ["Sister"]}),
+        encoding="utf-8",
+    )
+    assert geometry_skip_reason(run, gold) is None
+    # non-deterministic entity present -> still scored
+    (run / "app_eval_settings.json").write_text(
+        _json.dumps({"merged_entities": ["CUSTOM", "PERSON"]}), encoding="utf-8"
+    )
+    assert geometry_skip_reason(run, gold) is None

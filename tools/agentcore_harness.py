@@ -58,6 +58,15 @@ DEFAULT_PREVIEW_PAGE_LIMIT = 10
 REDACT_OUTPUT_DIR = "output_redact"
 REVIEW_OUTPUT_DIR = "review/output_review_final"
 
+# Sent when the harness ends a turn with stop_reason "tool_result" but no inline
+# tool call is pending (the model stopped instead of calling a tool / finish_task).
+_EMPTY_TOOL_RESULT_NUDGE = (
+    "The previous turn ended with a tool_result stop but no tool was called. "
+    "Continue the task now: call the next inline tool, or call `finish_task` with a "
+    "short summary and `final_files` once the workflow is complete. Do not end the "
+    "turn without a tool call."
+)
+
 
 class HarnessToolError(Exception):
     """Raised by tool handlers; the message is returned to the harness as an error result."""
@@ -1303,6 +1312,7 @@ def run_agentic_redaction(
     messages: list[dict[str, Any]] = [{"role": "user", "content": [{"text": prompt}]}]
     summary = ""
     sid = (eval_session_hash or session.run_id or "").strip()
+    empty_tool_result_stops = 0
     with harness_agent_turn_span(session_hash=sid, message=instructions) as turn_meta:
         for round_no in range(1, rounds + 1):
             if eval_recorder is not None:
@@ -1373,6 +1383,7 @@ def run_agentic_redaction(
             orphan = turn.pending_inline_calls(names)
             pending = turn.handoff_inline_calls(names)
             if pending:
+                empty_tool_result_stops = 0
                 activity.add(
                     f"Client inline dispatch: {', '.join(f'`{c.name}`' for c in pending)} "
                     f"(stop `{turn.stop_reason or 'unknown'}`)."
@@ -1397,6 +1408,23 @@ def run_agentic_redaction(
                     pending_tools=[c.name for c in pending],
                 )
             if not pending:
+                # A `tool_result` stop with no pending inline calls is spurious — the
+                # model ended the turn without calling a tool (e.g. never called
+                # `finish_task`). Nudge it to continue instead of ending the run;
+                # bounded so a model that keeps doing this still terminates.
+                if turn.stop_reason == "tool_result" and empty_tool_result_stops < 3:
+                    empty_tool_result_stops += 1
+                    activity.add(
+                        "Harness returned an empty `tool_result` turn; nudging to "
+                        "continue (call the next tool, or `finish_task` when done)."
+                    )
+                    messages = [
+                        {
+                            "role": "user",
+                            "content": [{"text": _EMPTY_TOOL_RESULT_NUDGE}],
+                        }
+                    ]
+                    continue
                 if turn.stop_reason and turn.stop_reason != "end_turn":
                     activity.add(f"Harness stopped: `{turn.stop_reason}`.")
                 break

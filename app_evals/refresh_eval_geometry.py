@@ -94,6 +94,32 @@ def refresh_run_geometry(
             run_id, "", 0.0, 0.0, 0.0, 0, "gold case has no ideal_review_file.csv"
         )
 
+    from run_agent_regression import geometry_skip_reason
+
+    skip_reason = geometry_skip_reason(run_dir, gold_dir)
+    if skip_reason:
+        (run_dir / "gold_geometry.json").write_text(
+            json.dumps({"skipped": True, "skip_reason": skip_reason}, indent=2),
+            encoding="utf-8",
+        )
+        summary_path = run_dir / "eval_summary.json"
+        if summary_path.is_file():
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                summary = None
+            if isinstance(summary, dict):
+                metrics = summary.get("metrics")
+                if isinstance(metrics, list):
+                    for m in metrics:
+                        if isinstance(m, dict) and m.get("name") == "gold_geometry":
+                            m["skipped"] = True
+                            m["score"] = None
+                            m["pass"] = None
+                            m["reason"] = skip_reason
+                summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        return RefreshResult(run_id, "skipped", 0.0, 0.0, 0.0, 0, skip_reason)
+
     report = compare_review_csvs(
         ideal,
         agent_csv,

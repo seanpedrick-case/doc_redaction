@@ -153,6 +153,7 @@ class GateSummary:
     policy_gate: dict[str, Any] | None = None
     policy_extraction: dict[str, Any] | None = None
     gold_geometry: dict[str, Any] | None = None
+    gold_geometry_skip_reason: str | None = None
     ocr_gold: dict[str, Any] | None = None
     exit_code: int = 0
     messages: list[str] = field(default_factory=list)
@@ -173,6 +174,97 @@ def _env_float(name: str) -> float | None:
         return float(raw)
     except ValueError:
         return None
+
+
+_DETERMINISTIC_ONLY_ENTITIES = {"custom", "custom_fuzzy"}
+
+
+def geometry_skip_reason(run_dir: Path, gold_case_dir: Path) -> str | None:
+    """Why ``gold_geometry`` should be skipped for this run, or None to score it.
+
+    Skipped when:
+    - the gold ``ideal_review_file.csv`` has no redaction boxes (nothing to
+      redact — any agent boxes are PII-additions noise, so scoring 1.0/0.0 is
+      misleading), or
+    - the run used only deterministic ``CUSTOM`` / ``CUSTOM_FUZZY`` PII entities
+      with no deny list and no whole-page list (box placement there is fully
+      deterministic, not model-dependent, so a geometry score adds no signal).
+    """
+    from compare_review_csvs import load_review_boxes
+
+    ideal = gold_case_dir / "ideal_review_file.csv"
+    if not ideal.is_file():
+        return None
+    try:
+        if not load_review_boxes(ideal):
+            return (
+                "gold ideal_review_file.csv has no redaction boxes "
+                "(nothing to redact)"
+            )
+    except Exception:
+        return None
+
+    entities: set[str] = set()
+    deny = False
+    whole = False
+    settings_path = run_dir / "app_eval_settings.json"
+    if settings_path.is_file():
+        try:
+            data = json.loads(settings_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        if isinstance(data, dict):
+            for key in (
+                "merged_entities",
+                "chosen_redact_entities",
+                "chosen_redact_comprehend_entities",
+                "chosen_llm_entities",
+            ):
+                val = data.get(key)
+                if isinstance(val, list):
+                    entities.update(
+                        str(v).strip().casefold() for v in val if str(v).strip()
+                    )
+            if data.get("deny_list"):
+                deny = True
+    tool_args_path = run_dir / "tool_args.json"
+    if tool_args_path.is_file():
+        try:
+            targs = json.loads(tool_args_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            targs = {}
+        if isinstance(targs, dict):
+            for key in (
+                "local_redact_entities",
+                "aws_redact_entities",
+                "llm_redact_entities",
+            ):
+                val = targs.get(key)
+                if isinstance(val, list):
+                    entities.update(
+                        str(v).strip().casefold() for v in val if str(v).strip()
+                    )
+            if targs.get("deny_list") or targs.get("deny_list_file"):
+                deny = True
+            if targs.get("redact_whole_page_file"):
+                whole = True
+    manifest_path = gold_case_dir / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            mdata = {}
+        if isinstance(mdata, dict):
+            if mdata.get("deny_list_csv"):
+                deny = True
+            if mdata.get("whole_page_list_csv"):
+                whole = True
+    if entities and entities <= _DETERMINISTIC_ONLY_ENTITIES and not deny and not whole:
+        return (
+            "deterministic CUSTOM/CUSTOM_FUZZY-only PII run with no deny list / "
+            "whole-page list; geometry not scored"
+        )
+    return None
 
 
 def gold_geometry_compare_options() -> dict[str, Any]:
@@ -720,7 +812,15 @@ def run_deterministic_gates(
 
     ideal = gold_case_dir / "ideal_review_file.csv"
     agent_review = artifact_paths["review_csv"] or review_csv
-    if review_self_scored:
+    geo_skip = geometry_skip_reason(run_dir, gold_case_dir)
+    if geo_skip:
+        summary.gold_geometry_skip_reason = geo_skip
+        summary.messages.append(f"gold_geometry skipped: {geo_skip}")
+        (run_dir / "gold_geometry.json").write_text(
+            json.dumps({"skipped": True, "skip_reason": geo_skip}, indent=2),
+            encoding="utf-8",
+        )
+    elif review_self_scored:
         summary.messages.append(
             "Review CSV identical to gold (self-score) — gold_geometry skipped."
         )

@@ -925,7 +925,7 @@ AGENTCORE_HARNESS_TIMEOUT_SECONDS = get_or_create_env_var(
 )
 # Per model-call output cap (BedrockModelConfig.MaxTokens).
 AGENTCORE_HARNESS_MAX_TOKENS = get_or_create_env_var(
-    "AGENTCORE_HARNESS_MAX_TOKENS", "16384"
+    "AGENTCORE_HARNESS_MAX_TOKENS", "32768"
 )
 # Total output-token budget across one harness invocation (Harness.MaxTokens).
 AGENTCORE_HARNESS_INVOCATION_MAX_TOKENS = get_or_create_env_var(

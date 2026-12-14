@@ -11,6 +11,7 @@ import argparse
 import csv
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -271,6 +272,21 @@ def _apply_llm_base_url_env(
         )
     except ImportError:
         pass
+
+
+def _should_fail_fast_on_llm_base_url(
+    surfaces: set[str], llm_base_url: str | None, explicit: bool
+) -> bool:
+    """Whether the agent-LLM base URL must pass the TCP fail-fast check.
+
+    Only the ``agent`` surface (langgraph/pi orchestrator) calls
+    ``AGENT_LLAMA_BASE_URL``, and an explicitly typed ``--llm-base-url`` is always
+    validated. Main-only runs inherit ``DEEPEVAL_OPENAI_BASE_URL`` from the app config
+    (judge / app VLM, not an agent endpoint), and harness-only runs drive the AgentCore
+    Bedrock agent (``AGENTCORE_HARNESS_ARN``), which never uses the URL — neither should
+    be connection-checked.
+    """
+    return bool(llm_base_url) and ("agent" in surfaces or explicit)
 
 
 def _validate_llm_base_url(url: str, *, timeout_s: float = 5.0) -> str | None:
@@ -672,6 +688,8 @@ def _settings_to_cli_args(
     *,
     pdf_path: Path,
     output_dir: Path,
+    whole_page_file: str | None = None,
+    deny_list_file: str | None = None,
 ) -> dict[str, Any]:
     """Build ``cli_redact.main(direct_mode_args=...)`` for one main-app benchmark case."""
     repo = _repo_root()
@@ -708,6 +726,10 @@ def _settings_to_cli_args(
         args["deny_list"] = deny
     if allow:
         args["allow_list"] = allow
+    if whole_page_file:
+        args["redact_whole_page_file"] = whole_page_file
+    if deny_list_file:
+        args["deny_list_file"] = deny_list_file
     local_model = (settings.chosen_local_ocr_model or "").strip()
     if local_model:
         args["chosen_local_ocr_model"] = local_model
@@ -838,6 +860,40 @@ def _repeat_run_name(case_name: str, repeat_index: int) -> str:
     return case_name if repeat_index <= 1 else f"{case_name}_r{repeat_index}"
 
 
+def _load_case_manifest(case_dir: Path) -> dict[str, Any]:
+    manifest_path = case_dir / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                return loaded
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+def _resolve_gold_case_csv(case_dir: Path, name: Any) -> str | None:
+    """Resolve a manifest CSV (deny list / whole-page list) to a real file path.
+
+    Searches the case dir, repo root, and the bundled ``example_data`` folders
+    (repo ``example_data/`` and packaged ``doc_redaction/example_data/``).
+    """
+    name = str(name or "").strip()
+    if not name:
+        return None
+    root = case_dir.resolve()
+    repo = _repo_root()
+    for cand in (
+        root / name,
+        repo / name,
+        repo / "example_data" / name,
+        repo / "doc_redaction" / "example_data" / name,
+    ):
+        if cand.is_file():
+            return str(cand.resolve())
+    return None
+
+
 def _run_main_surface(
     case_dir: Path,
     suite_id: str,
@@ -874,7 +930,24 @@ def _run_main_surface(
     out_dir = runs_root / "main" / _repeat_run_name(case_dir.name, repeat_index)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    direct = _settings_to_cli_args(settings, pdf_path=pdf_path, output_dir=out_dir)
+    manifest = _load_case_manifest(case_dir)
+    whole_page_file = _resolve_gold_case_csv(
+        case_dir, manifest.get("whole_page_list_csv")
+    )
+    # Inline deny_list in app_eval_settings.json takes precedence over the CSV
+    # in cli_redact direct mode; only pass the file when no inline list exists.
+    deny_list_file = (
+        None
+        if settings.deny_list
+        else _resolve_gold_case_csv(case_dir, manifest.get("deny_list_csv"))
+    )
+    direct = _settings_to_cli_args(
+        settings,
+        pdf_path=pdf_path,
+        output_dir=out_dir,
+        whole_page_file=whole_page_file,
+        deny_list_file=deny_list_file,
+    )
     app_config = (settings.app_config_path or "").strip()
     if overrides and overrides.app_config_path:
         app_config = overrides.app_config_path.strip()
@@ -1311,6 +1384,13 @@ def _run_harness_surface(
     out_root = runs_root / "harness" / _repeat_run_name(case_dir.name, repeat_index)
     out_root.mkdir(parents=True, exist_ok=True)
 
+    # Harness inline tools only accept paths under the app OUTPUT_FOLDER
+    # (base-folder containment in simplified_api), so the session must live at
+    # OUTPUT_FOLDER/agentcore/<run_id>; it is mirrored into out_root afterwards.
+    from tools.config import OUTPUT_FOLDER
+
+    harness_root = Path(OUTPUT_FOLDER)
+
     session_hash = f"bench_{suite_id}_{readiness.case_id}".replace(" ", "_")[:48]
     eval_recorder: HarnessEvalRecorder | None = None
     prev_source = os.environ.get("EVAL_APPEND_RUN_SOURCE")
@@ -1320,7 +1400,7 @@ def _run_harness_surface(
         session = HarnessSession(
             pdf_path,
             defaults=defaults,
-            output_root=out_root,
+            output_root=harness_root,
         )
         record["run_dir"] = str(session.session_dir)
 
@@ -1350,7 +1430,7 @@ def _run_harness_surface(
             instructions,
             defaults=defaults,
             page_range=page_range,
-            output_root=out_root,
+            output_root=harness_root,
             session=session,
             eval_recorder=eval_recorder,
             eval_session_hash=session_hash,
@@ -1407,6 +1487,21 @@ def _run_harness_surface(
                 message=record.get("message", "")
                 + "; no eval_summary.json (eval disabled or failed)",
             )
+
+        # Archive the session (outputs + eval) under the suite runs dir; the live
+        # session lives under OUTPUT_FOLDER/agentcore/<run_id> for path containment.
+        try:
+            mirror_dir = out_root / "agentcore" / session.run_id
+            shutil.copytree(session.session_dir, mirror_dir, dirs_exist_ok=True)
+            record["run_dir"] = str(mirror_dir)
+            if summary_path and summary_path.is_file():
+                mirrored = (
+                    mirror_dir / "eval" / summary_path.parent.name / summary_path.name
+                )
+                if mirrored.is_file():
+                    record["eval_summary"] = str(mirrored)
+        except OSError:
+            pass
     except Exception as exc:
         record["exit_code"] = 1
         record["message"] = f"harness run failed: {exc}"
@@ -2641,11 +2736,15 @@ def main(argv: list[str] | None = None) -> int:
     deepeval_openai_base_url_explicit = "--deepeval-openai-base-url" in argv_flags
     deepeval_openai_model_explicit = "--deepeval-openai-model" in argv_flags
 
-    # Fail-fast validate the agent-LLM URL only when an agentic surface will use
-    # it, or the user typed --llm-base-url explicitly. A main-only run can inherit
-    # DEEPEVAL_OPENAI_BASE_URL from the app config (DeepEval judge / app VLM); that is not
-    # an agent endpoint and must not be connection-checked here.
-    if args.llm_base_url and (include_agent_env or llm_base_url_explicit):
+    # Fail-fast validate the agent-LLM URL only when the agent surface (langgraph/pi
+    # orchestrator, which calls AGENT_LLAMA_BASE_URL) is selected, or the user typed
+    # --llm-base-url explicitly. A main-only run can inherit DEEPEVAL_OPENAI_BASE_URL
+    # from the app config (DeepEval judge / app VLM), and a harness-only run drives the
+    # AgentCore Bedrock agent (AGENTCORE_HARNESS_ARN), which never uses this URL —
+    # neither must be connection-checked here.
+    if _should_fail_fast_on_llm_base_url(
+        surfaces_early, args.llm_base_url, llm_base_url_explicit
+    ):
         url_error = _validate_llm_base_url(args.llm_base_url)
         if url_error:
             print(url_error, file=sys.stderr)

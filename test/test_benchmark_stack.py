@@ -208,3 +208,34 @@ def test_overrides_from_argv_inference_server_without_vlm_model_drops_cloud_defa
     )
     assert out is not None
     assert out.chosen_ocr_model is None
+
+
+def test_pii_override_skipped_for_text_extraction_only_case() -> None:
+    base = AppEvalRedactionSettings(
+        text_extraction_method="Local OCR model - PDFs without selectable text",
+        pii_identification_method="Only extract text (no redaction)",
+        text_extraction_only=True,
+    )
+    out = apply_benchmark_overrides(
+        base,
+        BenchmarkStackOverrides(
+            text_extraction_method="AWS Textract",
+            pii_identification_method="AWS Comprehend",
+        ),
+    )
+    # OCR override still applies, but a no-redaction case must stay no-redaction.
+    assert out.text_extraction_method == "AWS Textract"
+    assert out.pii_identification_method == "Only extract text (no redaction)"
+    assert out.text_extraction_only is True
+
+
+def test_pii_override_applies_for_normal_redacting_case() -> None:
+    base = AppEvalRedactionSettings(
+        text_extraction_method="Local text",
+        pii_identification_method="Local",
+    )
+    out = apply_benchmark_overrides(
+        base,
+        BenchmarkStackOverrides(pii_identification_method="AWS Comprehend"),
+    )
+    assert out.pii_identification_method == "AWS Comprehend"

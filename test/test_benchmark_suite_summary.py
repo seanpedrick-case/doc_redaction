@@ -746,3 +746,49 @@ def test_export_vlm_model_env_and_route_guard(monkeypatch):
         chosen_ocr_model="unsloth/Qwen3.8-27B-GGUF",
     )
     assert _inference_server_ocr_route(infer) is True
+
+
+def test_resolve_gold_case_csv_and_whole_page_cli_args(tmp_path) -> None:
+    from derive_app_eval_instructions import AppEvalRedactionSettings
+    from run_benchmark_suite import _resolve_gold_case_csv, _settings_to_cli_args
+
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    deny = case_dir / "deny.csv"
+    deny.write_text("Sister\n", encoding="utf-8")
+
+    # Resolves from the case dir, and returns None for missing/empty names.
+    assert _resolve_gold_case_csv(case_dir, "deny.csv") == str(deny.resolve())
+    assert _resolve_gold_case_csv(case_dir, "missing.csv") is None
+    assert _resolve_gold_case_csv(case_dir, "") is None
+
+    # Example CSVs shipped in the packaged example_data folder resolve by name.
+    pages = _resolve_gold_case_csv(
+        case_dir, "partnership_toolkit_redact_some_pages.csv"
+    )
+    assert pages is not None and pages.endswith(
+        "partnership_toolkit_redact_some_pages.csv"
+    )
+
+    settings = AppEvalRedactionSettings(
+        text_extraction_method="Local text",
+        pii_identification_method="Local",
+        chosen_redact_entities=["CUSTOM"],
+    )
+    args = _settings_to_cli_args(
+        settings,
+        pdf_path=tmp_path / "input.pdf",
+        output_dir=tmp_path / "out",
+        whole_page_file=pages,
+        deny_list_file=str(deny.resolve()),
+    )
+    assert args["redact_whole_page_file"] == pages
+    assert args["deny_list_file"] == str(deny.resolve())
+    assert args["local_redact_entities"] == ["CUSTOM"]
+
+    # Without files, the CLI args are not set.
+    args2 = _settings_to_cli_args(
+        settings, pdf_path=tmp_path / "input.pdf", output_dir=tmp_path / "out"
+    )
+    assert "redact_whole_page_file" not in args2
+    assert "deny_list_file" not in args2
