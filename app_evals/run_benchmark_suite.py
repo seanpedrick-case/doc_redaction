@@ -11,6 +11,7 @@ import argparse
 import csv
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -1383,6 +1384,13 @@ def _run_harness_surface(
     out_root = runs_root / "harness" / _repeat_run_name(case_dir.name, repeat_index)
     out_root.mkdir(parents=True, exist_ok=True)
 
+    # Harness inline tools only accept paths under the app OUTPUT_FOLDER
+    # (base-folder containment in simplified_api), so the session must live at
+    # OUTPUT_FOLDER/agentcore/<run_id>; it is mirrored into out_root afterwards.
+    from tools.config import OUTPUT_FOLDER
+
+    harness_root = Path(OUTPUT_FOLDER)
+
     session_hash = f"bench_{suite_id}_{readiness.case_id}".replace(" ", "_")[:48]
     eval_recorder: HarnessEvalRecorder | None = None
     prev_source = os.environ.get("EVAL_APPEND_RUN_SOURCE")
@@ -1392,7 +1400,7 @@ def _run_harness_surface(
         session = HarnessSession(
             pdf_path,
             defaults=defaults,
-            output_root=out_root,
+            output_root=harness_root,
         )
         record["run_dir"] = str(session.session_dir)
 
@@ -1422,7 +1430,7 @@ def _run_harness_surface(
             instructions,
             defaults=defaults,
             page_range=page_range,
-            output_root=out_root,
+            output_root=harness_root,
             session=session,
             eval_recorder=eval_recorder,
             eval_session_hash=session_hash,
@@ -1479,6 +1487,21 @@ def _run_harness_surface(
                 message=record.get("message", "")
                 + "; no eval_summary.json (eval disabled or failed)",
             )
+
+        # Archive the session (outputs + eval) under the suite runs dir; the live
+        # session lives under OUTPUT_FOLDER/agentcore/<run_id> for path containment.
+        try:
+            mirror_dir = out_root / "agentcore" / session.run_id
+            shutil.copytree(session.session_dir, mirror_dir, dirs_exist_ok=True)
+            record["run_dir"] = str(mirror_dir)
+            if summary_path and summary_path.is_file():
+                mirrored = (
+                    mirror_dir / "eval" / summary_path.parent.name / summary_path.name
+                )
+                if mirrored.is_file():
+                    record["eval_summary"] = str(mirrored)
+        except OSError:
+            pass
     except Exception as exc:
         record["exit_code"] = 1
         record["message"] = f"harness run failed: {exc}"
