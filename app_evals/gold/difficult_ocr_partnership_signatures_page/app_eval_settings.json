@@ -30,10 +30,10 @@
   "deny_list": [],
   "allow_list": [],
   "text_extraction_method": "Local OCR model - PDFs without selectable text",
-  "pii_identification_method": "Local",
+  "pii_identification_method": "Only extract text (no redaction)",
   "page_min": 6,
   "page_max": 6,
-  "text_extraction_only": false,
+  "text_extraction_only": true,
   "handwrite_signature_checkbox": [
     "Extract handwriting",
     "Extract signatures"

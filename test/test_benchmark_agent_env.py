@@ -385,3 +385,45 @@ def test_agent_env_apply_still_overrides_non_flag_keys(
     monkeypatch.delenv("AGENT_LLAMA_BASE_URL", raising=False)
     rbs._apply_agent_env_for_agentic_surfaces({"agent"})
     assert os.environ["AGENT_LLAMA_BASE_URL"] == "http://localhost:8001/v1"
+
+
+def test_fail_fast_skipped_for_harness_only_surface() -> None:
+    # Harness drives the AgentCore Bedrock agent (AGENTCORE_HARNESS_ARN), never
+    # AGENT_LLAMA_BASE_URL — an unreachable local URL must not fail the run.
+    assert (
+        rbs._should_fail_fast_on_llm_base_url(
+            {"harness"}, "http://localhost:8006/v1", False
+        )
+        is False
+    )
+
+
+def test_fail_fast_applies_for_agent_surface() -> None:
+    assert (
+        rbs._should_fail_fast_on_llm_base_url(
+            {"agent"}, "http://localhost:8006/v1", False
+        )
+        is True
+    )
+    assert (
+        rbs._should_fail_fast_on_llm_base_url(
+            {"agent", "harness"}, "http://localhost:8006/v1", False
+        )
+        is True
+    )
+
+
+def test_fail_fast_applies_for_explicit_flag_and_main_only() -> None:
+    assert (
+        rbs._should_fail_fast_on_llm_base_url(
+            {"harness"}, "http://localhost:8006/v1", True
+        )
+        is True
+    )
+    assert (
+        rbs._should_fail_fast_on_llm_base_url(
+            {"main"}, "http://localhost:8006/v1", False
+        )
+        is False
+    )
+    assert rbs._should_fail_fast_on_llm_base_url({"agent"}, None, False) is False

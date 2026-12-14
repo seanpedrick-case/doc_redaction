@@ -29,6 +29,23 @@ def _local_ocr_text_extract_option() -> str:
         return "Local OCR model - PDFs without selectable text"
 
 
+def _no_redaction_requested(settings: AppEvalRedactionSettings) -> bool:
+    """True when the case's own settings ask for text extraction only (no redaction).
+
+    A suite-wide ``--pii-method`` override (e.g. AWS Comprehend) must not turn
+    redaction on for such cases — their gold review files expect zero boxes.
+    """
+    try:
+        from tools.config import NO_REDACTION_PII_OPTION
+    except ImportError:
+        NO_REDACTION_PII_OPTION = "Only extract text (no redaction)"
+    pii = (settings.pii_identification_method or "").strip()
+    return (
+        bool(settings.text_extraction_only)
+        or pii.casefold() == NO_REDACTION_PII_OPTION.casefold()
+    )
+
+
 def apply_benchmark_overrides(
     settings: AppEvalRedactionSettings,
     overrides: BenchmarkStackOverrides | None,
@@ -38,7 +55,7 @@ def apply_benchmark_overrides(
     patch: dict[str, str] = {}
     if overrides.text_extraction_method:
         patch["text_extraction_method"] = overrides.text_extraction_method.strip()
-    if overrides.pii_identification_method:
+    if overrides.pii_identification_method and not _no_redaction_requested(settings):
         patch["pii_identification_method"] = overrides.pii_identification_method.strip()
     if overrides.pii_llm_model:
         patch["pii_llm_model"] = overrides.pii_llm_model.strip()
