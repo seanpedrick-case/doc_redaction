@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doc_redaction"
-version = "2.10.1"
+version = "2.11.1"
 description = "Redact PDF/image-based documents, Word, or CSV/XLSX files using a Gradio-based GUI interface"
 readme = "README_PYPI.md"
 authors = [
@@ -34,11 +34,12 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13"
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14"
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "gradio>=6.32.0,<7",
+    "gradio>=6.33.0,<7",
     "gradio-pdf-redaction>=0.0.25,<1",
     "gradio_image_annotation_redaction>=0.7.4,<1",
     "spaces",
@@ -87,7 +88,7 @@ test = ["pytest", "pytest-cov"]
 paddle = [
     "paddlepaddle>=3.3.1,<4", 
     "paddleocr>=3.7.0,<4",
-    "torch<=2.14.1",
+    "torch<=2.15.0",
     "torchvision",
     "transformers>=5.19.0,<6",
 ]
@@ -95,17 +96,26 @@ paddle = [
 # Extra dependencies for VLM models
 # The following installs the CPU compatible version of pytorch. For torch cuda support you should run manually pip install torch==2.13.0 torchvision==0.28.0 --index-url https://download.pytorch.org/whl/cu130 after installation
 vlm = [
-    "torch<=2.14.1",
+    "torch<=2.15.0",
     "torchvision",
     "transformers>=5.19.0,<6",
     "accelerate>=1.15.0,<2",
     "bitsandbytes>=0.50.2,<1", # Needed for on the fly quantisation in transformers
     "sentencepiece>=0.2.2,<1", # Needed for PaddleOCR-VL
+    "tiktoken>=0.11.0,<1", # Required by transformers VLM modeling files (e.g. Qwen4)
+    "xgrammar>=0.1.0,<1", # Required by transformers VLM modeling files
 ]
 
 # Run Gradio as an mcp server
 mcp = [
-    "gradio[mcp]>=6.32.0,<7"
+    "gradio[mcp]>=6.33.0,<7"
+]
+
+# Extra dependencies for the GLiNER zero-shot PII detection method (SHOW_GLINER_PII_OPTIONS=True)
+# torch/transformers are already core dependencies; the model weights are downloaded
+# from Hugging Face on first use (GLINER_MODEL_NAME, e.g. urchade/gliner_multi-v2.1 or nvidia/gliner-PII)
+gliner = [
+    "gliner>=0.2.21,<1",
 ]
 
 [project.urls]
@@ -168,7 +178,7 @@ target-version = ['py310']
 [tool.pytest.ini_options]
 markers = [
     "integration: optional slow tests (CLI PDF smoke; set PYTEST_CLI_INTEGRATION=1 where needed)",
-    "live_agent: local compose + orchestrator LLM + redaction backend (see agent-redact/eval/README.md §5)",
+    "live_agent: local compose + orchestrator LLM + redaction backend (see app_evals/README.md §5)",
     "deepeval_judge: optional DeepEval LLM-as-judge metrics (cloud judge API)",
 ]
 filterwarnings = [

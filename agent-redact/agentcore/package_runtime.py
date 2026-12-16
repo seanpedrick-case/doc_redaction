@@ -9,9 +9,8 @@ import re
 import shutil
 import stat
 import subprocess
-from pathlib import Path
-
 import tomllib
+from pathlib import Path
 
 _COPY_IGNORE = shutil.ignore_patterns(
     "__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache"
@@ -173,8 +172,8 @@ def package_runtime(
     )
 
     _copy_tree(
-        agent_redact / "eval",
-        target / "eval",
+        repo / "app_evals",
+        target / "app_evals",
         dry_run=dry_run,
     )
 
@@ -220,7 +219,7 @@ LANGGRAPH_RECURSION_LIMIT=150
 AGENT_DEFAULT_OCR_METHOD=paddle
 AGENT_DEFAULT_PII_METHOD=Local
 # Optional Arize AX / Phoenix tracing for in-process LangGraph
-# (see agent-redact/eval/arize_monitoring.py). LangGraph gets LangChain
+# (see app_evals/arize_monitoring.py). LangGraph gets LangChain
 # auto-instrumentation; Pi gets custom AGENT/TOOL spans from the RPC stream.
 # ARIZE_TRACING_ENABLED=true
 # ARIZE_BACKEND=ax

@@ -33,7 +33,7 @@ cd doc_redaction
 pip install -e .
 ```
 
-##### Install extras (Paddle or Transformers/Torch VLM)
+##### Install extras (Paddle, GLiNER, or Transformers/Torch VLM)
 
 To install with PaddleOCR (with a transformers backend as of v2.4.0):
 
@@ -53,6 +53,16 @@ Note that the versions of both PaddleOCR and Torch installed by default are the 
 ```bash
 pip install torch==2.13.0 torchvision==0.28.0 --index-url https://download.pytorch.org/whl/cu130
 ```
+
+##### Install the GLiNER PII detection extra
+
+To use the local zero-shot NER PII detection option ("GLiNER (local)" in the PII detection dropdown):
+
+```bash
+pip install -e ".[gliner]"
+```
+
+This installs the `gliner` package (torch/transformers are already core dependencies). The model weights are downloaded from Hugging Face on first use — set `GLINER_MODEL_NAME` (e.g. `urchade/gliner_multi-v2.1` for multilingual, or `nvidia/gliner-PII` for English PII/PHI fine-tuned) in `config/app_config.env`, and enable the UI option with `SHOW_GLINER_PII_OPTIONS=True`. Further settings (`GLINER_DEVICE`, `GLINER_SCORE_THRESHOLD`, `GLINER_BATCH_SIZE`, `GLINER_MAX_WORDS_PER_CHUNK`, `GLINER_LABEL_MAP`) are documented in `config/app_config.env.example`. In Docker, the main `Dockerfile` installs GLiNER when built with the `INSTALL_GLINER=True` build arg (enabled by default in `docker-compose_llama_agentic.yml`).
 
 #### Option 2 - Install from PyPI
 
@@ -82,6 +92,12 @@ For running VLMs / LLMs with the transformers package:
 
 ```bash
 pip install "doc_redaction[vlm]"
+```
+
+For the local GLiNER zero-shot PII detection option:
+
+```bash
+pip install "doc_redaction[gliner]"
 ```
 
 For programmatic use (CLI-first API matching Gradio `api_name` routes), see **[Python Package usage (Python)](https://seanpedrick-case.github.io/doc_redaction/src/python_package_usage.html)**. The console script **`cli_redact`** is available after install.
@@ -114,7 +130,7 @@ You will need ~40 GB of disk space to run everything depending on the model chos
 
 ##### Without Llama.cpp / vLLM inference server
 
-If you want a working Docker installation without GPU support, you can install from the [Dockerfile](https://github.com/seanpedrick-case/doc_redaction/blob/main/Dockerfile) in the repo. A working example of this, with the CPU version of PaddleOCR, can be found on [Hugging Face](https://huggingface.co/spaces/seanpedrickcase/document_redaction). You can adjust the INSTALL_PADDLEOCR, PADDLE_GPU_ENABLED, INSTALL_VLM, and TORCH_GPU_ENABLED config variables to adjust for PaddleOCR and Transformers packages for local VLM support. Note that GPU-enabled PaddleOCR, and GPU-enabled Transformers/Torch often don't work well together, which is one reason why a Llama.cpp/vLLM inference server Docker installation option is provided below.
+If you want a working Docker installation without GPU support, you can install from the [Dockerfile](https://github.com/seanpedrick-case/doc_redaction/blob/main/Dockerfile) in the repo. A working example of this, with the CPU version of PaddleOCR, can be found on [Hugging Face](https://huggingface.co/spaces/seanpedrickcase/document_redaction). You can adjust the INSTALL_PADDLEOCR, PADDLE_GPU_ENABLED, INSTALL_VLM, INSTALL_GLINER, and TORCH_GPU_ENABLED config variables to adjust for PaddleOCR, GLiNER PII detection, and Transformers packages for local VLM support. Note that GPU-enabled PaddleOCR, and GPU-enabled Transformers/Torch often don't work well together, which is one reason why a Llama.cpp/vLLM inference server Docker installation option is provided below.
 
 The main [Dockerfile](https://github.com/seanpedrick-case/doc_redaction/blob/main/Dockerfile) produces two final images via build targets: **`gradio`** (default web UI, non-root user, named volumes for writable paths) and **`lambda`** (AWS Lambda handler). Build examples:
 
@@ -235,7 +251,7 @@ docker build -f agent-redact/pi-agent/Dockerfile --target dev -t pi-agent-dev .
 docker build -f agent-redact/pi-agent/Dockerfile --target runtime -t pi-agent-runtime .
 ```
 
-**LangGraph (in-container).** Set `AGENT_ORCHESTRATOR=langgraph` in `config/agent.env` (or compose) and start the same `agent*` compose service as for Pi. Optional: `LANGGRAPH_REQUIRE_REVIEW_APPROVAL=true` to gate `/review_apply` until the agent calls an explicit approve tool. A headless Pass 1 spike is `python agent-redact/redaction_langgraph/headless_pass1.py --pdf path/to.pdf --direct-tool`. Optional tracing (Arize AX / Phoenix) lives under [`agent-redact/eval/`](https://github.com/seanpedrick-case/doc_redaction/tree/main/agent-redact/eval).
+**LangGraph (in-container).** Set `AGENT_ORCHESTRATOR=langgraph` in `config/agent.env` (or compose) and start the same `agent*` compose service as for Pi. Optional: `LANGGRAPH_REQUIRE_REVIEW_APPROVAL=true` to gate `/review_apply` until the agent calls an explicit approve tool. A headless Pass 1 spike is `python agent-redact/redaction_langgraph/headless_pass1.py --pdf path/to.pdf --direct-tool`. Optional tracing (Arize AX / Phoenix) lives under [`app_evals/`](https://github.com/seanpedrick-case/doc_redaction/tree/main/app_evals).
 
 **Bedrock AgentCore.** Deploy the LangGraph agent as a managed runtime, then point the Gradio UI at it:
 
@@ -395,7 +411,7 @@ If you want external agents to call this app reliably without re-implementing Gr
     
 To extract text from documents, the 'Local' options are PikePDF for PDFs with selectable text, and OCR with Tesseract. Use AWS Textract to extract more complex elements e.g. handwriting, signatures, or unclear text. PaddleOCR and VLM support is also provided (see the installation instructions below). 
 
-For PII identification, 'Local' (based on spaCy) gives good results if you are looking for common names or terms, or a custom list of terms to redact (see Redaction settings).  AWS Comprehend gives better results at a small cost.
+For PII identification, 'Local' (based on spaCy) gives good results if you are looking for common names or terms, or a custom list of terms to redact (see Redaction settings).  AWS Comprehend gives better results at a small cost. A 'GLiNER (local)' option (zero-shot NER, enabled via `SHOW_GLINER_PII_OPTIONS=True` and the `gliner` extra — see *Install extras* above) is also available: set `GLINER_MODEL_NAME` (e.g. `urchade/gliner_multi-v2.1` for multilingual, or `nvidia/gliner-PII` for English PII/PHI fine-tuned, NVIDIA Open Model License) and optionally `GLINER_DEVICE`, `GLINER_SCORE_THRESHOLD`, `GLINER_BATCH_SIZE`, `GLINER_MAX_WORDS_PER_CHUNK`, and `GLINER_LABEL_MAP` to customise entity labels. GLiNER runs fully locally and uses its own entity list based on the AWS Comprehend entity list (`FULL_GLINER_ENTITY_LIST` / `CHOSEN_GLINER_ENTITIES`, more literally descriptive labels such as NAME, EMAIL, PHONE, UK_NATIONAL_INSURANCE_NUMBER). Regex/rule-based and word-list entities (`GLINER_DETERMINISTIC_ENTITIES`, default TITLES, STREETNAME, UKPOSTCODE, CUSTOM, CUSTOM_FUZZY) are still detected by the deterministic spaCy recognizers rather than the NER model when GLiNER is selected.
 
 Additional options on the 'Redaction settings' include, the type of information to redact (e.g. people, places), custom terms to include/ exclude from redaction, fuzzy matching, language settings, and whole page redaction. After redaction is complete, you can view and modify suggested redactions on the 'Review redactions' tab to quickly create a final redacted document.
 

@@ -1,0 +1,50 @@
+{
+  "chosen_redact_entities": [
+    "TITLES",
+    "PERSON",
+    "PHONE_NUMBER",
+    "EMAIL_ADDRESS",
+    "STREETNAME",
+    "UKPOSTCODE",
+    "CUSTOM"
+  ],
+  "chosen_redact_comprehend_entities": [
+    "EMAIL",
+    "ADDRESS",
+    "NAME",
+    "PHONE",
+    "PASSPORT_NUMBER",
+    "UK_NATIONAL_INSURANCE_NUMBER",
+    "UK_NATIONAL_HEALTH_SERVICE_NUMBER",
+    "CUSTOM"
+  ],
+  "chosen_llm_entities": [],
+  "deny_list": ["Hyde", "Lauren", "Lilley"],
+  "allow_list": ["Kornbluth"],
+  "text_extraction_method": "AWS Textract",
+  "pii_identification_method": "AWS Comprehend",
+  "agent_orchestrator": "anthropic.claude-sonnet-5",
+  "chosen_ocr_model": "amazon.nova-pro-v1:0",
+  "page_min": 0,
+  "page_max": 0,
+  "text_extraction_only": false,
+  "handwrite_signature_checkbox": ["Extract handwriting"],
+  "custom_llm_instructions": "",
+  "derived_instructions_version": 1,
+  "merged_entities": [
+    "ADDRESS",
+    "CUSTOM",
+    "EMAIL",
+    "EMAIL_ADDRESS",
+    "NAME",
+    "PASSPORT_NUMBER",
+    "PERSON",
+    "PHONE",
+    "PHONE_NUMBER",
+    "STREETNAME",
+    "TITLES",
+    "UK_NATIONAL_HEALTH_SERVICE_NUMBER",
+    "UK_NATIONAL_INSURANCE_NUMBER",
+    "UKPOSTCODE"
+  ]
+}

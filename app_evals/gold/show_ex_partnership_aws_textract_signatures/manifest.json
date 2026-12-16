@@ -1,0 +1,19 @@
+{
+  "case_id": "show_ex_partnership_aws_textract_signatures",
+  "description": "Gradio SHOW_EXAMPLES: AWS Textract + Comprehend with signature/handwriting (when SHOW_AWS_EXAMPLES).",
+  "input_pdf": "doc_redaction/example_data/Partnership-Agreement-Toolkit_0_0.pdf",
+  "derived_instructions_version": 1,
+  "eval_consumer": "app",
+  "source": "SHOW_EXAMPLES",
+  "app_example_label": "PDF redaction with AWS services and signature detection",
+  "text_extract_method_ui": "AWS Textract service - all PDF types",
+  "pii_method": "AWS Comprehend",
+  "local_ocr_method": null,
+  "page_min": null,
+  "page_max": null,
+  "text_extraction_only": false,
+  "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
+  "requires_show_aws_examples": true,
+  "input_pdf_sha256": "0db46a784d7aaafb8d02acf8686523dd376400117d07926a5dcb51ceb69e3236",
+  "instructions_sha256": "f25cc25fdebd8a281fbd7eaa5e2d4b8c576bdaca9a015a6d2244774ce355dabc"
+}

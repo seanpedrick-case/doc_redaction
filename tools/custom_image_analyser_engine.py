@@ -40,6 +40,9 @@ from tools.config import (
     DEFAULT_NEW_BATCH_CHAR_COUNT,
     DEFAULT_NEW_BATCH_WORD_COUNT,
     FULL_COMPREHEND_ENTITY_LIST,
+    FULL_ENTITY_LIST,
+    FULL_GLINER_ENTITY_LIST,
+    GLINER_PII_OPTION,
     HYBRID_OCR_CONFIDENCE_THRESHOLD,
     HYBRID_OCR_MAX_NEW_TOKENS,
     HYBRID_OCR_MAX_WORDS,
@@ -104,7 +107,10 @@ from tools.helper_functions import (
     strip_vlm_thinking_tags,
 )
 from tools.inference_attention import resolve_paddle_attn_implementation
-from tools.llm_funcs import _extract_choice_message_text
+from tools.llm_funcs import (
+    _bedrock_model_deprecates_temperature,
+    _extract_choice_message_text,
+)
 from tools.load_spacy_model_custom_recognisers import custom_entities
 from tools.ocr_reading_order import build_line_groups
 from tools.presidio_analyzer_custom import recognizer_result_from_dict
@@ -124,7 +130,7 @@ from tools.run_vlm import (
     model_default_top_k,
     model_default_top_p,
 )
-from tools.secure_path_utils import validate_folder_containment
+from tools.secure_path_utils import validate_folder_within_allowed_roots
 from tools.secure_regex_utils import safe_sanitize_text
 from tools.word_segmenter import AdaptiveSegmenter
 
@@ -2040,7 +2046,10 @@ def _call_bedrock_vlm_api(
     inference_config = {
         "maxTokens": max_new_tokens if max_new_tokens is not None else 4096,
     }
-    if temperature is not None:
+    # Newer Anthropic models (Claude 5+) reject `temperature` in the Converse API.
+    if temperature is not None and not _bedrock_model_deprecates_temperature(
+        model_choice
+    ):
         inference_config["temperature"] = temperature
     if top_p is not None:
         inference_config["topP"] = top_p
@@ -2977,8 +2986,8 @@ def _process_page_result_with_hybrid_vlm_ocr(
                                 + f"/hybrid_ocr_examples/{normalized_image_name}"
                             )
                             # Validate the constructed path is safe
-                            if not validate_folder_containment(
-                                hybrid_ocr_examples_folder, OUTPUT_FOLDER
+                            if not validate_folder_within_allowed_roots(
+                                hybrid_ocr_examples_folder
                             ):
                                 raise ValueError(
                                     f"Unsafe hybrid_ocr_examples folder path: {hybrid_ocr_examples_folder}"
@@ -3258,7 +3267,7 @@ def _process_textract_page_with_hybrid_bedrock_vlm(
         hybrid_examples_folder = os.path.join(
             output_folder, "textract_bedrock_hybrid_examples", normalized_image_name
         )
-        if validate_folder_containment(hybrid_examples_folder, OUTPUT_FOLDER):
+        if validate_folder_within_allowed_roots(hybrid_examples_folder):
             if not os.path.exists(hybrid_examples_folder):
                 os.makedirs(hybrid_examples_folder)
             page_no = page_line_level_ocr_results_with_words.get("page", "?")
@@ -4556,9 +4565,9 @@ def plot_text_bounding_boxes(
         )
         # Security: Validate that the constructed path is safe
         normalized_debug_dir = os.path.normpath(os.path.abspath(debug_dir))
-        if not validate_folder_containment(normalized_debug_dir, OUTPUT_FOLDER):
+        if not validate_folder_within_allowed_roots(normalized_debug_dir):
             raise ValueError(
-                f"Unsafe image folder path: {debug_dir}. Must be contained within {OUTPUT_FOLDER}"
+                f"Unsafe image folder path: {debug_dir}. Must be contained within a trusted redaction IO root (app repo, INPUT_FOLDER, OUTPUT_FOLDER, or system temp)"
             )
         os.makedirs(normalized_debug_dir, exist_ok=True)
         # Increment the number at the end of image_name before .png
@@ -7201,9 +7210,9 @@ class CustomImageAnalyzerEngine:
         # This ensures the object is always in a secure state and prevents
         # any future code from accidentally using an untrusted directory
         normalized_output_folder = os.path.normpath(os.path.abspath(output_folder))
-        if not validate_folder_containment(normalized_output_folder, OUTPUT_FOLDER):
+        if not validate_folder_within_allowed_roots(normalized_output_folder):
             raise ValueError(
-                f"Unsafe output folder path: {output_folder}. Must be contained within {OUTPUT_FOLDER}"
+                f"Unsafe output folder path: {output_folder}. Must be contained within a trusted redaction IO root (app repo, INPUT_FOLDER, OUTPUT_FOLDER, or system temp)"
             )
         self.output_folder = normalized_output_folder
         self.save_page_ocr_visualisations = bool(save_page_ocr_visualisations)
@@ -7975,7 +7984,7 @@ class CustomImageAnalyzerEngine:
         tesseract_viz_folder = os.path.join(self.output_folder, visualisation_folder)
 
         # Double-check the constructed path is safe
-        if not validate_folder_containment(tesseract_viz_folder, OUTPUT_FOLDER):
+        if not validate_folder_within_allowed_roots(tesseract_viz_folder):
             raise ValueError(
                 f"Unsafe tesseract visualisations folder path: {tesseract_viz_folder}"
             )
@@ -8314,8 +8323,8 @@ class CustomImageAnalyzerEngine:
                                 + f"/hybrid_ocr_examples/{normalized_image_name}"
                             )
                             # Validate the constructed path is safe before creating directories
-                            if not validate_folder_containment(
-                                hybrid_ocr_examples_folder, OUTPUT_FOLDER
+                            if not validate_folder_within_allowed_roots(
+                                hybrid_ocr_examples_folder
                             ):
                                 raise ValueError(
                                     f"Unsafe hybrid_ocr_examples folder path: {hybrid_ocr_examples_folder}"
@@ -8851,8 +8860,8 @@ class CustomImageAnalyzerEngine:
                                         + f"/hybrid_ocr_examples/{normalized_image_name}"
                                     )
                                     # Validate the constructed path is safe
-                                    if not validate_folder_containment(
-                                        hybrid_ocr_examples_folder, OUTPUT_FOLDER
+                                    if not validate_folder_within_allowed_roots(
+                                        hybrid_ocr_examples_folder
                                     ):
                                         raise ValueError(
                                             f"Unsafe hybrid_ocr_examples folder path: {hybrid_ocr_examples_folder}"
@@ -9300,9 +9309,7 @@ class CustomImageAnalyzerEngine:
                         self.output_folder, "paddle_visualisations"
                     )
                     # Double-check the constructed path is safe
-                    if not validate_folder_containment(
-                        paddle_viz_folder, OUTPUT_FOLDER
-                    ):
+                    if not validate_folder_within_allowed_roots(paddle_viz_folder):
                         raise ValueError(
                             f"Unsafe paddle visualisations folder path: {paddle_viz_folder}"
                         )
@@ -9403,7 +9410,7 @@ class CustomImageAnalyzerEngine:
                     self.output_folder, "paddle_visualisations"
                 )
                 # Double-check the constructed path is safe
-                if not validate_folder_containment(paddle_viz_folder, OUTPUT_FOLDER):
+                if not validate_folder_within_allowed_roots(paddle_viz_folder):
                     raise ValueError(
                         f"Unsafe paddle visualisations folder path: {paddle_viz_folder}"
                     )
@@ -9795,16 +9802,26 @@ class CustomImageAnalyzerEngine:
         # Determine language for downstream services
         aws_language = language or getattr(self, "language", None) or "en"
 
-        valid_language_entities = nlp_analyser.registry.get_supported_entities(
-            languages=[language]
-        )
+        if pii_identification_method == GLINER_PII_OPTION:
+            # GLiNER is zero-shot over natural-language labels: every GLiNER entity
+            # (Comprehend-based list plus Presidio aliases) is supported regardless
+            # of language, no spaCy/Presidio analyser needed
+            valid_language_entities = list(
+                dict.fromkeys(
+                    list(FULL_GLINER_ENTITY_LIST or []) + list(FULL_ENTITY_LIST or [])
+                )
+            )
+        else:
+            valid_language_entities = nlp_analyser.registry.get_supported_entities(
+                languages=[language]
+            )
         if "CUSTOM" not in valid_language_entities:
             valid_language_entities.append("CUSTOM")
         if "CUSTOM_FUZZY" not in valid_language_entities:
             valid_language_entities.append("CUSTOM_FUZZY")
 
-        # Process using either Local or AWS Comprehend
-        if pii_identification_method == LOCAL_PII_OPTION:
+        # Process using either Local, GLiNER, or AWS Comprehend
+        if pii_identification_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION):
             language_supported_entities = filter_entities_for_language(
                 custom_entities, valid_language_entities, language
             )
@@ -9817,40 +9834,109 @@ class CustomImageAnalyzerEngine:
                 print(out_message)
                 raise Warning(out_message)
 
-            # Filter out LLM-specific parameters that Presidio AnalyzerEngine doesn't accept
-            # Also exclude allow_list since we pass it explicitly
-            presidio_kwargs = {
-                k: v
-                for k, v in text_analyzer_kwargs.items()
-                if k
-                not in [
-                    "inference_method",
-                    "model_choice",
-                    "api_url",
-                    "local_model",
-                    "tokenizer",
-                    "assistant_model",
-                    "client",
-                    "client_config",
-                    "temperature",
-                    "max_tokens",
-                    "custom_instructions",
-                    "allow_list",
-                ]
-            }
+            if pii_identification_method == GLINER_PII_OPTION:
+                from tools.gliner_engine import (
+                    analyze_text_gliner,
+                    split_entities_for_gliner,
+                )
 
-            analyzer_result = nlp_analyser.analyze(
-                text=page_text,
-                language=language,
-                allow_list=allow_list,
-                **presidio_kwargs,
-            )
-            all_text_line_results = map_back_entity_results(
-                analyzer_result,
-                page_text_mapping,
-                all_text_line_results,
-                allow_list=allow_list,
-            )
+                # Regex/rule-based entities (GLINER_DETERMINISTIC_ENTITIES, incl. CUSTOM/
+                # CUSTOM_FUZZY word-list searches) go through the deterministic
+                # spaCy/Presidio recognizers, not the NER model
+                gliner_entities, deterministic_entities = split_entities_for_gliner(
+                    language_supported_entities
+                )
+
+                if deterministic_entities:
+                    if nlp_analyser is not None:
+                        det_presidio_kwargs = {
+                            k: v
+                            for k, v in text_analyzer_kwargs.items()
+                            if k
+                            not in [
+                                "inference_method",
+                                "model_choice",
+                                "api_url",
+                                "local_model",
+                                "tokenizer",
+                                "assistant_model",
+                                "client",
+                                "client_config",
+                                "temperature",
+                                "max_tokens",
+                                "custom_instructions",
+                                "allow_list",
+                            ]
+                        }
+                        det_presidio_kwargs["entities"] = deterministic_entities
+                        det_result = nlp_analyser.analyze(
+                            text=page_text,
+                            language=language,
+                            allow_list=allow_list,
+                            **det_presidio_kwargs,
+                        )
+                        all_text_line_results = map_back_entity_results(
+                            det_result,
+                            page_text_mapping,
+                            all_text_line_results,
+                            allow_list=allow_list,
+                        )
+                    else:
+                        print(
+                            "GLiNER method: no spaCy analyser available; running "
+                            f"deterministic entities through GLiNER labels instead: {deterministic_entities}"
+                        )
+                        gliner_entities = gliner_entities + deterministic_entities
+
+                if gliner_entities:
+                    analyzer_result = analyze_text_gliner(
+                        text=page_text,
+                        entities=gliner_entities,
+                        score_threshold=text_analyzer_kwargs.get("score_threshold")
+                        or None,
+                        language=language,
+                    )
+                    all_text_line_results = map_back_entity_results(
+                        analyzer_result,
+                        page_text_mapping,
+                        all_text_line_results,
+                        allow_list=allow_list,
+                    )
+            else:
+                # Filter out LLM-specific parameters that Presidio AnalyzerEngine doesn't accept
+                # Also exclude allow_list since we pass it explicitly
+                presidio_kwargs = {
+                    k: v
+                    for k, v in text_analyzer_kwargs.items()
+                    if k
+                    not in [
+                        "inference_method",
+                        "model_choice",
+                        "api_url",
+                        "local_model",
+                        "tokenizer",
+                        "assistant_model",
+                        "client",
+                        "client_config",
+                        "temperature",
+                        "max_tokens",
+                        "custom_instructions",
+                        "allow_list",
+                    ]
+                }
+
+                analyzer_result = nlp_analyser.analyze(
+                    text=page_text,
+                    language=language,
+                    allow_list=allow_list,
+                    **presidio_kwargs,
+                )
+                all_text_line_results = map_back_entity_results(
+                    analyzer_result,
+                    page_text_mapping,
+                    all_text_line_results,
+                    allow_list=allow_list,
+                )
 
         elif pii_identification_method == AWS_PII_OPTION:
             # Run local detection for any custom entities (including CUSTOM/CUSTOM_FUZZY)
@@ -11759,17 +11845,27 @@ def run_page_text_redaction(
     # Determine language for downstream services
     aws_language = language or "en"
 
-    valid_language_entities = nlp_analyser.registry.get_supported_entities(
-        languages=[language]
-    )
+    if pii_identification_method == GLINER_PII_OPTION:
+        # GLiNER is zero-shot over natural-language labels: every GLiNER entity
+        # (Comprehend-based list plus Presidio aliases) is supported regardless
+        # of language, and no spaCy/Presidio analyser is needed
+        valid_language_entities = list(
+            dict.fromkeys(
+                list(FULL_GLINER_ENTITY_LIST or []) + list(FULL_ENTITY_LIST or [])
+            )
+        )
+    else:
+        valid_language_entities = nlp_analyser.registry.get_supported_entities(
+            languages=[language]
+        )
     if "CUSTOM" not in valid_language_entities:
         valid_language_entities.append("CUSTOM")
     if "CUSTOM_FUZZY" not in valid_language_entities:
         valid_language_entities.append("CUSTOM_FUZZY")
 
     # Process based on identification method
-    if pii_identification_method == LOCAL_PII_OPTION:
-        if not nlp_analyser:
+    if pii_identification_method in (LOCAL_PII_OPTION, GLINER_PII_OPTION):
+        if pii_identification_method == LOCAL_PII_OPTION and not nlp_analyser:
             raise ValueError("nlp_analyser is required for Local identification method")
 
         language_supported_entities = filter_entities_for_language(
@@ -11793,43 +11889,113 @@ def run_page_text_redaction(
             raise Warning(out_message)
 
         if language_supported_entities:
-            # Filter out LLM-specific parameters that Presidio AnalyzerEngine doesn't accept
-            # Also exclude allow_list since we pass it explicitly
-            presidio_kwargs = {
-                k: v
-                for k, v in text_analyzer_kwargs.items()
-                if k
-                not in [
-                    "inference_method",
-                    "model_choice",
-                    "api_url",
-                    "local_model",
-                    "tokenizer",
-                    "assistant_model",
-                    "client",
-                    "client_config",
-                    "temperature",
-                    "max_tokens",
-                    "custom_instructions",
-                    "allow_list",
-                ]
-            }
+            if pii_identification_method == GLINER_PII_OPTION:
+                from tools.gliner_engine import (
+                    analyze_text_gliner,
+                    split_entities_for_gliner,
+                )
 
-            page_analyser_result = nlp_analyser.analyze(
-                text=page_text,
-                language=language,
-                score_threshold=score_threshold,
-                return_decision_process=True,
-                allow_list=allow_list,
-                **presidio_kwargs,
-            )
+                # Regex/rule-based entities (GLINER_DETERMINISTIC_ENTITIES, incl. CUSTOM/
+                # CUSTOM_FUZZY word-list searches) go through the deterministic
+                # spaCy/Presidio recognizers, not the NER model
+                gliner_entities, deterministic_entities = split_entities_for_gliner(
+                    language_supported_entities
+                )
 
-            all_text_line_results = map_back_entity_results(
-                page_analyser_result,
-                page_text_mapping,
-                all_text_line_results,
-                allow_list=allow_list,
-            )
+                if deterministic_entities:
+                    if nlp_analyser is not None:
+                        det_presidio_kwargs = {
+                            k: v
+                            for k, v in text_analyzer_kwargs.items()
+                            if k
+                            not in [
+                                "inference_method",
+                                "model_choice",
+                                "api_url",
+                                "local_model",
+                                "tokenizer",
+                                "assistant_model",
+                                "client",
+                                "client_config",
+                                "temperature",
+                                "max_tokens",
+                                "custom_instructions",
+                                "allow_list",
+                            ]
+                        }
+                        det_presidio_kwargs["entities"] = deterministic_entities
+                        det_result = nlp_analyser.analyze(
+                            text=page_text,
+                            language=language,
+                            score_threshold=score_threshold,
+                            return_decision_process=True,
+                            allow_list=allow_list,
+                            **det_presidio_kwargs,
+                        )
+                        all_text_line_results = map_back_entity_results(
+                            det_result,
+                            page_text_mapping,
+                            all_text_line_results,
+                            allow_list=allow_list,
+                        )
+                    else:
+                        print(
+                            "GLiNER method: no spaCy analyser available; running "
+                            f"deterministic entities through GLiNER labels instead: {deterministic_entities}"
+                        )
+                        gliner_entities = gliner_entities + deterministic_entities
+
+                if gliner_entities:
+                    page_analyser_result = analyze_text_gliner(
+                        text=page_text,
+                        entities=gliner_entities,
+                        score_threshold=score_threshold or None,
+                        language=language,
+                    )
+                    all_text_line_results = map_back_entity_results(
+                        page_analyser_result,
+                        page_text_mapping,
+                        all_text_line_results,
+                        allow_list=allow_list,
+                    )
+            else:
+                # Filter out LLM-specific parameters that Presidio AnalyzerEngine doesn't accept
+                # Also exclude allow_list since we pass it explicitly
+                presidio_kwargs = {
+                    k: v
+                    for k, v in text_analyzer_kwargs.items()
+                    if k
+                    not in [
+                        "inference_method",
+                        "model_choice",
+                        "api_url",
+                        "local_model",
+                        "tokenizer",
+                        "assistant_model",
+                        "client",
+                        "client_config",
+                        "temperature",
+                        "max_tokens",
+                        "custom_instructions",
+                        "allow_list",
+                    ]
+                }
+
+                page_analyser_result = nlp_analyser.analyze(
+                    text=page_text,
+                    language=language,
+                    score_threshold=score_threshold,
+                    return_decision_process=True,
+                    allow_list=allow_list,
+                    **presidio_kwargs,
+                )
+
+                all_text_line_results = map_back_entity_results(
+                    page_analyser_result,
+                    page_text_mapping,
+                    all_text_line_results,
+                    allow_list=allow_list,
+                )
 
     elif pii_identification_method == AWS_PII_OPTION:
         # Run local detection for any custom entities (including CUSTOM/CUSTOM_FUZZY)

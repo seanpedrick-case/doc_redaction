@@ -354,6 +354,17 @@ if SHOW_VLM_MODEL_OPTIONS is True:
             "supports_presence_penalty": False,
         }
         _QWEN3_5_FAMILY_DEFAULTS = dict(_QWEN3_VL_FAMILY_DEFAULTS)
+        _QWEN4_FAMILY_DEFAULTS = {
+            "top_p": 0.95,
+            "min_p": 0.0,
+            "top_k": 20,
+            "temperature": 1.0,
+            "repetition_penalty": 1.0,
+            "presence_penalty": 0.0,
+            "max_new_tokens": MAX_NEW_TOKENS,
+            # I found that this doesn't work when using transformers
+            "supports_presence_penalty": False,
+        }
         _GEMMA4_FAMILY_DEFAULTS = {
             "top_p": 0.95,
             "top_k": 64,
@@ -925,6 +936,33 @@ if SHOW_VLM_MODEL_OPTIONS is True:
 
             model_default_prompt = text_read_default_prompt
             _apply_generation_family_defaults(_QWEN3_5_FAMILY_DEFAULTS)
+
+        elif SELECTED_LOCAL_TRANSFORMERS_VLM_MODEL == "Qwen4-35B-A3B":
+            from transformers import (
+                AutoProcessor,
+                Qwen4MoeForConditionalGeneration,
+            )
+
+            MODEL_ID = "Qwen/Qwen4-35B-A3B-FP8"
+            if OVERRIDE_VLM_REPO_ID:
+                MODEL_ID = OVERRIDE_VLM_REPO_ID
+            processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
+            load_kwargs = {
+                "attn_implementation": attn_implementation,
+                "device_map": "auto",
+                "trust_remote_code": True,
+                "config": _get_vlm_config_capped_length(MODEL_ID),
+            }
+            if quantization_config is not None:
+                load_kwargs["quantization_config"] = quantization_config
+            else:
+                load_kwargs["dtype"] = "auto"
+            model = Qwen4MoeForConditionalGeneration.from_pretrained(
+                MODEL_ID, **load_kwargs
+            )
+
+            model_default_prompt = text_read_default_prompt
+            _apply_generation_family_defaults(_QWEN4_FAMILY_DEFAULTS)
 
         elif SELECTED_LOCAL_TRANSFORMERS_VLM_MODEL == "Qwen3.5-122B-A10B":
             from transformers import (

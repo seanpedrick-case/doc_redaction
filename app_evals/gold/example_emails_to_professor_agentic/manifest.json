@@ -1,0 +1,11 @@
+{
+  "case_id": "example_emails_to_professor_agentic",
+  "description": "Example emails to professor pdf file for evaluating redaction tasks.",
+  "input_pdf": "doc_redaction/example_data/example_of_emails_sent_to_a_professor_before_applying.pdf",
+  "ocr_method": "pymupdf",
+  "pii_method": "spacy",
+  "compose_profile_hint": "docker-compose_llama_agentic.yml profile 27b_38",
+  "notes": "Gold files produced from previous redaction runs and human review.",
+  "input_pdf_sha256": "ed0cd82b5b5826b851ca0e7c102d2d4d27580f7a90de4211a33178a6664d008d",
+  "instructions_sha256": "fd44337cb6f3f107356c0625efedfc6e80b91b92a6df5b01e13eff1aaaec6754"
+}

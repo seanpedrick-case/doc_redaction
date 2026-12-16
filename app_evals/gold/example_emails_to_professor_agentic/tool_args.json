@@ -1,0 +1,75 @@
+{
+  "tool_calls": [
+    {
+      "tool": "list_workspace_files",
+      "args": {}
+    },
+    {
+      "tool": "doc_redact",
+      "args": {
+        "pdf_relative_path": "input.pdf",
+        "deny_list": [
+          "Hyde",
+          "Lauren",
+          "Lilley"
+        ]
+      }
+    },
+    {
+      "tool": "write_workspace_text",
+      "args": {
+        "relative_path": "fix_policy.py",
+        "content": "# Pass 1 CSV edits: drop Kornbluth-related review rows; add CUSTOM boxes for university names from OCR word spans.\n"
+      }
+    },
+    {
+      "tool": "run_workspace_python_script",
+      "args": {
+        "relative_path": "fix_policy.py"
+      }
+    },
+    {
+      "tool": "verify_coverage",
+      "args": {
+        "review_csv_relative_path": "redact/input/output_redact/review_file.csv",
+        "must_redact": [
+          "Hyde",
+          "Lauren",
+          "Lilley",
+          "Notre",
+          "Dame",
+          "University"
+        ],
+        "must_not_redact": [
+          "Kornbluth"
+        ]
+      }
+    },
+    {
+      "tool": "review_apply",
+      "args": {
+        "pdf_relative_path": "input.pdf",
+        "review_csv_relative_path": "redact/input/output_redact/review_file.csv",
+        "dest_relative_dir": "redact/input/review/output_review_final"
+      }
+    },
+    {
+      "tool": "verify_coverage",
+      "args": {
+        "review_csv_relative_path": "redact/input/review/output_review_final/review_file.csv",
+        "redacted_pdf_relative_path": "redact/input/review/output_review_final/redacted.pdf",
+        "must_redact": [
+          "Hyde",
+          "Lauren",
+          "Lilley",
+          "Notre",
+          "Dame",
+          "University"
+        ],
+        "must_not_redact": [
+          "Kornbluth"
+        ]
+      }
+    }
+  ]
+}

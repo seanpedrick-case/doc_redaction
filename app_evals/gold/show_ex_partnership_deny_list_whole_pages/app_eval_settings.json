@@ -1,0 +1,30 @@
+{
+  "chosen_redact_entities": [
+    "CUSTOM"
+  ],
+  "chosen_redact_comprehend_entities": [
+    "CUSTOM"
+  ],
+  "chosen_llm_entities": [],
+  "deny_list": [
+    "Sister",
+    "Sister City",
+    "Sister Cities",
+    "Friendship City"
+  ],
+  "allow_list": [],
+  "text_extraction_method": "Local OCR model - PDFs without selectable text",
+  "pii_identification_method": "Local",
+  "page_min": 0,
+  "page_max": 0,
+  "text_extraction_only": false,
+  "handwrite_signature_checkbox": [
+    "Extract handwriting",
+    "Extract signatures"
+  ],
+  "custom_llm_instructions": "",
+  "derived_instructions_version": 1,
+  "merged_entities": [
+    "CUSTOM"
+  ]
+}

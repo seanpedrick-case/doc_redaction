@@ -1,0 +1,44 @@
+{
+  "chosen_redact_entities": [
+    "TITLES",
+    "PERSON",
+    "PHONE_NUMBER",
+    "EMAIL_ADDRESS",
+    "STREETNAME",
+    "UKPOSTCODE",
+    "CUSTOM"
+  ],
+  "chosen_redact_comprehend_entities": [
+    "EMAIL",
+    "ADDRESS",
+    "NAME",
+    "PHONE",
+    "CUSTOM"
+  ],
+  "chosen_llm_entities": [],
+  "deny_list": ["London", "Sister City"],
+  "allow_list": ["Rudy Giuliani"],
+  "text_extraction_method": "AWS Textract",
+  "pii_identification_method": "AWS Comprehend",
+  "agent_orchestrator": "anthropic.claude-sonnet-5",
+  "chosen_ocr_model": "amazon.nova-pro-v1:0",
+  "page_min": 0,
+  "page_max": 0,
+  "text_extraction_only": false,
+  "handwrite_signature_checkbox": ["Extract handwriting", "Extract signatures"],
+  "custom_llm_instructions": "",
+  "derived_instructions_version": 1,
+  "merged_entities": [
+    "ADDRESS",
+    "CUSTOM",
+    "EMAIL",
+    "EMAIL_ADDRESS",
+    "NAME",
+    "PERSON",
+    "PHONE",
+    "PHONE_NUMBER",
+    "STREETNAME",
+    "TITLES",
+    "UKPOSTCODE"
+  ]
+}

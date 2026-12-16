@@ -342,11 +342,34 @@ APP_CONFIG_PATH = get_or_create_env_var(
     "APP_CONFIG_PATH", CONFIG_FOLDER + APP_CONFIG_FILE
 )  # e.g. config/app_config.env
 
+
+def _load_app_config_files(
+    app_config_path: str, app_config_file: str, config_folder: str
+) -> None:
+    """
+    Load the app config file into the process env.
+
+    For agentic tasks (``agent.env`` / ``pi_agent.env``), the agent file has priority
+    over ``app_config.env``: load the agent file first with ``override=False`` (the
+    real process env still wins), then ``app_config.env`` as a fallback for keys the
+    agent file does not define (e.g. ``CUSTOM_VLM_BACKEND``).
+    """
+    if not app_config_path or not os.path.exists(app_config_path):
+        return
+    print(f"Loading app variables from config file {app_config_path}")
+    # Do not override task/compose env (e.g. ECS ``AGENT_DEFAULT_PROVIDER``).
+    load_dotenv(app_config_path, override=False)
+    if app_config_file in ("agent.env", "pi_agent.env"):
+        app_config_fallback = config_folder + "app_config.env"
+        if os.path.exists(app_config_fallback) and os.path.abspath(
+            app_config_fallback
+        ) != os.path.abspath(app_config_path):
+            # Fallback only — agent.env (loaded above) and the real process env win.
+            load_dotenv(app_config_fallback, override=False)
+
+
 if APP_CONFIG_PATH:
-    if os.path.exists(APP_CONFIG_PATH):
-        print(f"Loading app variables from config file {APP_CONFIG_PATH}")
-        # Do not override task/compose env (e.g. ECS ``AGENT_DEFAULT_PROVIDER``).
-        load_dotenv(APP_CONFIG_PATH, override=False)
+    _load_app_config_files(APP_CONFIG_PATH, APP_CONFIG_FILE, CONFIG_FOLDER)
 
 ###
 # AWS OPTIONS
@@ -710,7 +733,7 @@ SHOW_WORD_EXCEL_REDACTION = convert_string_to_boolean(
 )
 
 REDACTION_SETTINGS_ACCORDION_OPEN = convert_string_to_boolean(
-    get_or_create_env_var("REDACTION_SETTINGS_ACCORDION_OPEN", "True")
+    get_or_create_env_var("REDACTION_SETTINGS_ACCORDION_OPEN", "False")
 )
 
 # Extraction and PII options open by default:
@@ -889,9 +912,13 @@ INFERENCE_SERVER_PII_OPTION = get_or_create_env_var(
 LOCAL_TRANSFORMERS_LLM_PII_OPTION = get_or_create_env_var(
     "LOCAL_TRANSFORMERS_LLM_PII_OPTION", "Local transformers LLM"
 )
+GLINER_PII_OPTION = get_or_create_env_var("GLINER_PII_OPTION", "GLiNER (local)")
 
 SHOW_LOCAL_PII_DETECTION_OPTIONS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_LOCAL_PII_DETECTION_OPTIONS", "True")
+)
+SHOW_GLINER_PII_OPTIONS = convert_string_to_boolean(
+    get_or_create_env_var("SHOW_GLINER_PII_OPTIONS", "False")
 )
 SHOW_AWS_PII_DETECTION_OPTIONS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_AWS_PII_DETECTION_OPTIONS", "True")
@@ -906,6 +933,26 @@ SHOW_AWS_BEDROCK_LLM_MODELS = convert_string_to_boolean(
     get_or_create_env_var("SHOW_AWS_BEDROCK_LLM_MODELS", "False")
 )
 
+# GLiNER zero-shot NER engine (requires the optional "gliner" package extra)
+GLINER_MODEL_NAME = get_or_create_env_var(
+    "GLINER_MODEL_NAME", "nvidia/gliner-PII"  # "urchade/gliner_multi-v2.1"
+)
+GLINER_DEVICE = get_or_create_env_var("GLINER_DEVICE", "cpu")
+GLINER_SCORE_THRESHOLD = float(get_or_create_env_var("GLINER_SCORE_THRESHOLD", "0.3"))
+GLINER_BATCH_SIZE = int(get_or_create_env_var("GLINER_BATCH_SIZE", "8"))
+# Page text is chunked before inference; GLiNER v2 models cap around 384 tokens per call
+GLINER_MAX_WORDS_PER_CHUNK = int(
+    get_or_create_env_var("GLINER_MAX_WORDS_PER_CHUNK", "250")
+)
+# Entities that are deterministic regex/rule-based in the Local (spaCy/Presidio) engine.
+# When the GLiNER method is selected, these are still run through the spaCy recognizers
+# rather than the NER model, because they are pattern rules, not learned NER tags.
+# CUSTOM/CUSTOM_FUZZY are word-list / fuzzy-match recognizers, so they are included.
+GLINER_DETERMINISTIC_ENTITIES = get_or_create_env_var(
+    "GLINER_DETERMINISTIC_ENTITIES",
+    "['TITLES', 'STREETNAME', 'UKPOSTCODE', 'CUSTOM', 'CUSTOM_FUZZY']",
+)
+
 
 if (
     not SHOW_LOCAL_PII_DETECTION_OPTIONS
@@ -914,6 +961,7 @@ if (
     and not SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS
     and not SHOW_INFERENCE_SERVER_PII_OPTIONS
     and not SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS
+    and not SHOW_GLINER_PII_OPTIONS
 ):
     SHOW_LOCAL_PII_DETECTION_OPTIONS = True
 
@@ -922,6 +970,9 @@ aws_pii_model_options = list()
 
 if SHOW_LOCAL_PII_DETECTION_OPTIONS:
     local_pii_model_options.append(LOCAL_PII_OPTION)
+
+if SHOW_GLINER_PII_OPTIONS:
+    local_pii_model_options.append(GLINER_PII_OPTION)
 
 if SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS:
     local_pii_model_options.append(LOCAL_TRANSFORMERS_LLM_PII_OPTION)
@@ -1161,7 +1212,7 @@ VLM_MIN_DPI = float(
 )  # _prepare_image_for_vlm: reported DPI below this implies upscale (effective DPI = reported_dpi * scale).
 
 VLM_MAX_DPI = float(
-    get_or_create_env_var("VLM_MAX_DPI", "200.0")
+    get_or_create_env_var("VLM_MAX_DPI", "300.0")
 )  # _prepare_image_for_vlm: reported DPI above this implies downscale. Bounds apply together with min/max pixels.
 
 # Max image aspect ratio max(width/height, height/width) after white-padding for VLM inputs.
@@ -1417,11 +1468,11 @@ INFERENCE_SERVER_TIMEOUT = int(
 )  # Timeout in seconds for API requests
 
 DEFAULT_INFERENCE_SERVER_VLM_MODEL = get_or_create_env_var(
-    "DEFAULT_INFERENCE_SERVER_VLM_MODEL", "qwen_3_5_27b"
+    "DEFAULT_INFERENCE_SERVER_VLM_MODEL", "qwen_3_8_27b"
 )  # Default model name for inference-server VLM API calls. If empty, uses INFERENCE_SERVER_MODEL_NAME or server default
 
 DEFAULT_INFERENCE_SERVER_PII_MODEL = get_or_create_env_var(
-    "DEFAULT_INFERENCE_SERVER_PII_MODEL", "gemma_3_27b"
+    "DEFAULT_INFERENCE_SERVER_PII_MODEL", "qwen_3_8_27b"
 )  # Default model name for inference-server PII detection API calls. If empty, uses INFERENCE_SERVER_MODEL_NAME, CHOSEN_INFERENCE_SERVER_PII_MODEL, or server default
 
 MODEL_CACHE_PATH = get_or_create_env_var("MODEL_CACHE_PATH", "./model_cache")
@@ -1773,14 +1824,14 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE:
 
     if (
         "gemma-3-12b" in model_choice_lower
-        or "gemma3-12b"
+        or "gemma3-12b" in model_choice_lower
         or GEMMA3_12B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = GEMMA3_12B_REPO_ID
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Gemma 3 12B"
     elif (
         "gemma-3-27b" in model_choice_lower
-        or "gemma3-27b"
+        or "gemma3-27b" in model_choice_lower
         or GEMMA3_27B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = GEMMA3_27B_REPO_ID
@@ -1804,28 +1855,28 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE:
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3 8B Instruct"
     elif (
         "qwen3.5-0.8b" in model_choice_lower
-        or "qwen-3.5-0.8b"
+        or "qwen-3.5-0.8b" in model_choice_lower
         or QWEN35_08B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN35_08B_REPO_ID
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.5 0.8B"
     elif (
         "qwen3.5-2b" in model_choice_lower
-        or "qwen-3.5-2b"
+        or "qwen-3.5-2b" in model_choice_lower
         or QWEN35_2B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN35_2B_REPO_ID
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.5 2B"
     elif (
         "qwen3.5-4b" in model_choice_lower
-        or "qwen-3.5-4b"
+        or "qwen-3.5-4b" in model_choice_lower
         or QWEN35_4B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN35_4B_REPO_ID
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.5 4B"
     elif (
         "qwen3.5-9b" in model_choice_lower
-        or "qwen-3.5-9b"
+        or "qwen-3.5-9b" in model_choice_lower
         or QWEN35_9B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN35_9B_REPO_ID
@@ -1839,14 +1890,14 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE:
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.5 27B (4-bit)"
     elif (
         "qwen3.5-27b" in model_choice_lower
-        or "qwen-3.5-27b"
+        or "qwen-3.5-27b" in model_choice_lower
         or QWEN35_27B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN35_27B_REPO_ID
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.5 27B"
     elif (
         "qwen3.5-35b" in model_choice_lower
-        or "qwen-3.5-35b"
+        or "qwen-3.5-35b" in model_choice_lower
         or QWEN35_35B_A3B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN35_35B_A3B_REPO_ID
@@ -1860,7 +1911,7 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE:
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.6 27B (4-bit)"
     elif (
         "qwen3.6-27b" in model_choice_lower
-        or "qwen-3.6-27b"
+        or "qwen-3.6-27b" in model_choice_lower
         or QWEN36_27B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN36_27B_REPO_ID
@@ -1874,7 +1925,7 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE:
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.8 27B (4-bit)"
     elif (
         "qwen3.8-27b" in model_choice_lower
-        or "qwen-3.8-27b"
+        or "qwen-3.8-27b" in model_choice_lower
         or QWEN38_27B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN38_27B_REPO_ID
@@ -1887,14 +1938,14 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE:
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.6 35B-A3B"
     elif (
         "qwen3.5-122b" in model_choice_lower
-        or "qwen-3.5-122b"
+        or "qwen-3.5-122b" in model_choice_lower
         or QWEN35_122B_A10B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = QWEN35_122B_A10B_REPO_ID
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Qwen 3.5 122B-A10B"
     elif (
         "nvidia-nemotron-3-nano-30b-a3b-nvfp4" in model_choice_lower
-        or "nvidia-nemotron-3-nano-30b-a3b"
+        or "nvidia-nemotron-3-nano-30b-a3b" in model_choice_lower
         or NVIDIA_NEMOTRON_30B_A3B_REPO_ID in model_choice_lower
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = NVIDIA_NEMOTRON_30B_A3B_REPO_ID
@@ -1939,6 +1990,7 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE in [
     "Qwen 3.8 27B (4-bit)",
     "Qwen 3.8 27B",
     "Qwen 3.6 35B-A3B",
+    "Qwen 4 35B-A3B",
     "Qwen 3.5 122B-A10B",
     "Gemma 4 31B bnb",
     "Gemma 4 12B bnb",
@@ -1958,6 +2010,8 @@ amazon_models = [
     "anthropic.claude-3-7-sonnet-20250219-v1:0",
     "anthropic.claude-sonnet-4-5-20250929-v1:0",
     "anthropic.claude-sonnet-4-6",
+    "anthropic.claude-sonnet-5",
+    "anthropic.claude-opus-5-5",
     "amazon.nova-micro-v1:0",
     "amazon.nova-lite-v1:0",
     "amazon.nova-pro-v1:0",
@@ -1965,6 +2019,7 @@ amazon_models = [
     "openai.GPT-OSS 20B-1:0",
     "openai.gpt-oss-120b-1:0",
     "google.gemma-3-12b-it",
+    "google.gemma-3-27b-it",
     "mistral.ministral-3-14b-instruct",
 ]
 
@@ -1976,6 +2031,8 @@ if SHOW_AWS_BEDROCK_LLM_MODELS:
             "sonnet_3_7",
             "sonnet_4_5",
             "sonnet_4_6",
+            "anthropic.claude-sonnet-5",
+            "anthropic.claude-opus-5-5",
             "nova_micro",
             "nova_lite",
             "nova_pro",
@@ -1983,6 +2040,7 @@ if SHOW_AWS_BEDROCK_LLM_MODELS:
             "gpt_oss_20b_aws",
             "gpt_oss_120b_aws",
             "gemma_3_12b_it",
+            "gemma_3_27b_it",
             "ministral_3_14b_instruct",
         ]
     )
@@ -2009,8 +2067,6 @@ if SHOW_AZURE_LLM_MODELS:
 CHOSEN_INFERENCE_SERVER_PII_MODEL = ""
 inference_server_models = [
     "unnamed-inference-server-model",
-    "qwen_3_4b_it",
-    "qwen_3_4b_think",
     "gpt_oss_20b",
     "gemma_3_12b",
     "ministral_3_14b_it",
@@ -2156,11 +2212,20 @@ else:
 
 # Backend used for CUSTOM_VLM_FACES / CUSTOM_VLM_SIGNATURE (face/signature detection).
 # One of: 'transformers_vlm', 'inference_vlm', 'bedrock_vlm'.
+# Bedrock is only usable when AWS is actually available (RUN_AWS_FUNCTIONS or env keys);
+# with neither set, fall back to the local inference server so local runs don't hard-fail.
+_AWS_VLM_AVAILABLE = RUN_AWS_FUNCTIONS or bool(AWS_ACCESS_KEY and AWS_SECRET_KEY)
 CUSTOM_VLM_BACKEND = (
     get_or_create_env_var("CUSTOM_VLM_BACKEND", "bedrock_vlm").strip().lower()
 )
 if CUSTOM_VLM_BACKEND not in ("transformers_vlm", "inference_vlm", "bedrock_vlm"):
-    CUSTOM_VLM_BACKEND = "bedrock_vlm"
+    CUSTOM_VLM_BACKEND = "bedrock_vlm" if _AWS_VLM_AVAILABLE else "inference_vlm"
+if CUSTOM_VLM_BACKEND == "bedrock_vlm" and not _AWS_VLM_AVAILABLE:
+    print(
+        "CUSTOM_VLM_BACKEND=bedrock_vlm but RUN_AWS_FUNCTIONS=False and no AWS access keys "
+        "are set; falling back to 'inference_vlm' for CUSTOM_VLM face/signature detection."
+    )
+    CUSTOM_VLM_BACKEND = "inference_vlm"
 
 # Minimum confidence for CUSTOM_VLM face/signature detections to be kept.
 # Values can be provided either as 0..1 or 0..100. Internally interpreted as 0..1.
@@ -2195,7 +2260,7 @@ LLM_TOP_K = int(
 LLM_MIN_P = float(get_or_create_env_var("LLM_MIN_P", "0"))
 LLM_TOP_P = float(get_or_create_env_var("LLM_TOP_P", "0.95"))
 LLM_REPETITION_PENALTY = float(get_or_create_env_var("LLM_REPETITION_PENALTY", "1.0"))
-LLM_MAX_NEW_TOKENS = int(get_or_create_env_var("LLM_MAX_NEW_TOKENS", "8192"))
+LLM_MAX_NEW_TOKENS = int(get_or_create_env_var("LLM_MAX_NEW_TOKENS", "16384"))
 LLM_SEED = int(get_or_create_env_var("LLM_SEED", "42"))
 LLM_RESET = convert_string_to_boolean(get_or_create_env_var("LLM_RESET", "False"))
 LLM_STREAM = convert_string_to_boolean(get_or_create_env_var("LLM_STREAM", "True"))
@@ -2264,6 +2329,28 @@ CHOSEN_REDACT_ENTITIES = get_or_create_env_var(
 FULL_ENTITY_LIST = get_or_create_env_var(
     "FULL_ENTITY_LIST",
     "['TITLES', 'PERSON', 'PHONE_NUMBER', 'EMAIL_ADDRESS', 'STREETNAME', 'UKPOSTCODE', 'CREDIT_CARD', 'CRYPTO', 'DATE_TIME', 'IBAN_CODE', 'IP_ADDRESS', 'NRP', 'LOCATION', 'MEDICAL_LICENSE', 'URL', 'UK_NHS', 'CUSTOM', 'CUSTOM_FUZZY']",
+)
+
+# Entity list for the GLiNER PII method, based on the AWS Comprehend entity list
+# (more literally descriptive names) plus the deterministic regex/rule entities
+# that are routed to spaCy anyway (GLINER_DETERMINISTIC_ENTITIES).
+FULL_GLINER_ENTITY_LIST = get_or_create_env_var(
+    "FULL_GLINER_ENTITY_LIST",
+    "['BANK_ACCOUNT_NUMBER','BANK_ROUTING','CREDIT_DEBIT_NUMBER','CREDIT_DEBIT_CVV','CREDIT_DEBIT_EXPIRY','PIN','EMAIL','ADDRESS','NAME','PHONE','SSN','DATE_TIME','PASSPORT_NUMBER','DRIVER_ID','URL','AGE','USERNAME','PASSWORD','AWS_ACCESS_KEY','AWS_SECRET_KEY','IP_ADDRESS','MAC_ADDRESS','LICENSE_PLATE','VEHICLE_IDENTIFICATION_NUMBER','UK_NATIONAL_INSURANCE_NUMBER','INTERNATIONAL_BANK_ACCOUNT_NUMBER','SWIFT_CODE','UK_NATIONAL_HEALTH_SERVICE_NUMBER','TITLES','STREETNAME','UKPOSTCODE','CUSTOM','CUSTOM_FUZZY']",
+)
+
+CHOSEN_GLINER_ENTITIES = get_or_create_env_var(
+    "CHOSEN_GLINER_ENTITIES",
+    "['EMAIL','ADDRESS','NAME','PHONE', 'PASSPORT_NUMBER', 'UK_NATIONAL_INSURANCE_NUMBER', 'UK_NATIONAL_HEALTH_SERVICE_NUMBER', 'CUSTOM']",
+)
+
+# Mapping from entity names (Comprehend-style names, plus Presidio-style aliases from
+# FULL_ENTITY_LIST) to GLiNER labels. Labels use the exact snake_case spellings from
+# the nvidia/nemotron-pii training dataset (55+ categories) so the zero-shot NER engine
+# matches its fine-tuning vocabulary. JSON object of entity name -> list of labels.
+GLINER_LABEL_MAP = get_or_create_env_var(
+    "GLINER_LABEL_MAP",
+    '{"NAME": ["first_name", "last_name"], "EMAIL": ["email"], "PHONE": ["phone_number"], "ADDRESS": ["street_address"], "DATE_TIME": ["date", "date_of_birth", "date_time"], "SSN": ["ssn"], "PASSPORT_NUMBER": ["national_id"], "DRIVER_ID": ["certificate_license_number"], "URL": ["url"], "AGE": ["age"], "USERNAME": ["user_name"], "PASSWORD": ["password"], "IP_ADDRESS": ["ipv4", "ipv6"], "MAC_ADDRESS": ["mac_address"], "BANK_ACCOUNT_NUMBER": ["account_number"], "INTERNATIONAL_BANK_ACCOUNT_NUMBER": ["account_number", "swift_bic"], "SWIFT_CODE": ["swift_bic"], "BANK_ROUTING": ["bank_routing_number"], "CREDIT_DEBIT_NUMBER": ["credit_debit_card"], "CREDIT_DEBIT_CVV": ["cvv"], "CREDIT_DEBIT_EXPIRY": ["date"], "PIN": ["pin"], "LICENSE_PLATE": ["license_plate"], "VEHICLE_IDENTIFICATION_NUMBER": ["vehicle_identifier"], "AWS_ACCESS_KEY": ["api_key"], "AWS_SECRET_KEY": ["api_key", "password"], "UK_NATIONAL_INSURANCE_NUMBER": ["national_id"], "UK_NATIONAL_HEALTH_SERVICE_NUMBER": ["medical_record_number", "health_plan_beneficiary_number"], "TITLES": ["occupation"], "STREETNAME": ["street_address"], "UKPOSTCODE": ["postcode"], "CUSTOM": ["unique_id"], "CUSTOM_FUZZY": ["unique_id"], "PERSON": ["first_name", "last_name"], "EMAIL_ADDRESS": ["email"], "PHONE_NUMBER": ["phone_number"], "CREDIT_CARD": ["credit_debit_card"], "CRYPTO": ["account_number"], "IBAN_CODE": ["account_number", "swift_bic"], "NRP": ["national_id"], "LOCATION": ["city", "state", "country", "county"], "MEDICAL_LICENSE": ["medical_record_number", "certificate_license_number"], "UK_NHS": ["medical_record_number", "health_plan_beneficiary_number"]}',
 )
 
 
@@ -2508,7 +2595,7 @@ AGENT_REDACTION_ACCORDION_OPEN = convert_string_to_boolean(
     get_or_create_env_var("AGENT_REDACTION_ACCORDION_OPEN", "True")
 )  # Agentcore instructions accordion open by default
 
-# Main Gradio app gold eval (reuse agent-redact/eval gold cases + CSV).
+# Main Gradio app gold eval (reuse app_evals gold cases + CSV).
 APP_EVAL_ENABLED = convert_string_to_boolean(
     get_or_create_env_var("APP_EVAL_ENABLED", "False")
 )
@@ -3309,6 +3396,12 @@ if CHOSEN_REDACT_ENTITIES:
     CHOSEN_REDACT_ENTITIES = _get_env_list(CHOSEN_REDACT_ENTITIES)
 if FULL_ENTITY_LIST:
     FULL_ENTITY_LIST = _get_env_list(FULL_ENTITY_LIST)
+if GLINER_DETERMINISTIC_ENTITIES:
+    GLINER_DETERMINISTIC_ENTITIES = _get_env_list(GLINER_DETERMINISTIC_ENTITIES)
+if FULL_GLINER_ENTITY_LIST:
+    FULL_GLINER_ENTITY_LIST = _get_env_list(FULL_GLINER_ENTITY_LIST)
+if CHOSEN_GLINER_ENTITIES:
+    CHOSEN_GLINER_ENTITIES = _get_env_list(CHOSEN_GLINER_ENTITIES)
 
 SHOW_CUSTOM_VLM_ENTITIES = convert_string_to_boolean(
     get_or_create_env_var("SHOW_CUSTOM_VLM_ENTITIES", "False")

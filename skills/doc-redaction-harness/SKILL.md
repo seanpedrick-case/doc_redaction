@@ -64,6 +64,11 @@ does not.
    when they exist the Pass 1 review overlay `output_redact/*_redactions_for_review*.pdf` and
    `output_redact/*_ocr_results_with_words*.csv` so the user can spot-check boxes and OCR.
 
+**Do not end a turn without a tool call.** The run is incomplete until `finish_task` is called —
+a final text message alone stops the harness and the task is scored as unfinished. If there is
+nothing left to do, call `finish_task` (exactly once, last); never stop after a read or a plain
+reply.
+
 ### Pass 1, mode A: single agent (short documents, or page review unavailable)
 
 - `read_session_text` the review CSV (all chunks) and the line OCR CSV for context.

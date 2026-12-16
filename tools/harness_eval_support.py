@@ -1,4 +1,4 @@
-"""Post-run eval hooks for main-app AgentCore harness runs (reuses agent-redact/eval)."""
+"""Post-run eval hooks for main-app AgentCore harness runs (reuses app_evals)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from typing import Any, Iterator
 logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-_AGENT_EVAL = REPO_ROOT / "agent-redact" / "eval"
+_AGENT_EVAL = REPO_ROOT / "app_evals"
 _AGENT_SHARED = REPO_ROOT / "agent-redact" / "shared"
 
 TOOL_NAME_ALIASES = {
@@ -42,7 +42,7 @@ def harness_eval_tracing_enabled() -> bool:
     """True when ``AGENT_EVAL_DEEPEVAL_TRACING`` is on (agent-redact Gradio path)."""
     try:
         _ensure_agent_eval_paths()
-        from eval.arize_monitoring import agent_eval_deepeval_tracing_enabled
+        from app_evals.arize_monitoring import agent_eval_deepeval_tracing_enabled
     except ImportError:
         try:
             from arize_monitoring import agent_eval_deepeval_tracing_enabled  # type: ignore
@@ -76,7 +76,10 @@ def maybe_setup_harness_arize_tracing() -> bool:
         return False
     try:
         _ensure_agent_eval_paths()
-        from eval.arize_monitoring import setup_arize_ax_tracing, tracing_initialized
+        from app_evals.arize_monitoring import (
+            setup_arize_ax_tracing,
+            tracing_initialized,
+        )
     except ImportError:
         try:
             from arize_monitoring import (  # type: ignore
@@ -173,7 +176,7 @@ def harness_agent_turn_span(
     maybe_setup_harness_arize_tracing()
     try:
         _ensure_agent_eval_paths()
-        from eval.arize_monitoring import agent_turn_span
+        from app_evals.arize_monitoring import agent_turn_span
     except ImportError:
         try:
             from arize_monitoring import agent_turn_span  # type: ignore
@@ -200,7 +203,7 @@ def harness_inline_tool_span(
     meta: dict[str, Any] = {"span": None, "output": "", "ok": True}
     try:
         _ensure_agent_eval_paths()
-        from eval.arize_monitoring import (
+        from app_evals.arize_monitoring import (
             maybe_annotate_coverage_from_tool_output,
             tracing_initialized,
         )

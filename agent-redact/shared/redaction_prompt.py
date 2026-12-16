@@ -505,6 +505,21 @@ def build_local_redaction_client_guidance(
         "- Path walkers must accept Windows drive paths, not only strings starting with `/`.\n"
         f"- Use `{helpers}`: `extract_server_paths(result)` "
         "then `fetch_redaction_files(paths, dest_dir)` (local copy, then HTTP fallback).\n"
+        f"- **`/agent/*` path validation (local Docker split containers):** every path sent to "
+        f"`/agent/*` (e.g. `POST {gradio_url.rstrip('/')}/agent/verify_redaction_coverage`) is "
+        "validated **on the redaction server** against its repo root, `INPUT_FOLDER`, and "
+        "`OUTPUT_FOLDER` (in the container: `/home/user/app`, `/home/user/app/input`, "
+        "`/home/user/app/output`). Pi-container-only paths — the repo checkout "
+        "`/workspace/doc_redaction/...`, `~/.pi` session files, `/tmp/gradio_tmp/...` upload "
+        "paths — are rejected with **403**; that is expected path validation, not a missing "
+        "endpoint. **Pre-apply** coverage verify: run "
+        "`python tools/verify_redaction_coverage.py` locally on downloaded copies "
+        "(`fetch_redaction_files`). **Post-apply** verify: `POST "
+        f"{gradio_url.rstrip('/')}/agent/verify_redaction_coverage` with **server paths** from "
+        "`extract_server_paths` on the `/review_apply` result (under the server `OUTPUT_FOLDER`). "
+        "In this local-Docker setup `./workspace` is mounted at `/home/user/app/workspace` in "
+        "both containers, so workspace paths do resolve on the server; in true split deployments "
+        "they do not — prefer server `OUTPUT_FOLDER` paths either way.\n"
     )
 
 

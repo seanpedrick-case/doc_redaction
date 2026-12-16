@@ -54,6 +54,7 @@ from tools.config import (
     FULL_ENTITY_LIST,
     FULL_LLM_ENTITY_LIST,
     GEMINI_API_KEY,
+    GLINER_PII_OPTION,
     GRADIO_TEMP_DIR,
     HYBRID_TEXTRACT_BEDROCK_VLM,
     IMAGES_DPI,
@@ -533,9 +534,9 @@ python cli_redact.py --task combine_review_pdfs --input_file path/to/review1.pdf
     )
     general_group.add_argument(
         "--pii_detector",
-        choices=[LOCAL_PII_OPTION, AWS_PII_OPTION, "None"],
+        choices=[LOCAL_PII_OPTION, AWS_PII_OPTION, GLINER_PII_OPTION, "None"],
         default=LOCAL_PII_OPTION,
-        help="Core PII detection method (Local or AWS Comprehend, or None).",
+        help="Core PII detection method (Local, AWS Comprehend, GLiNER, or None).",
     )
     general_group.add_argument(
         "--username", default=DIRECT_MODE_DEFAULT_USER, help="Username for the session."
@@ -727,7 +728,7 @@ python cli_redact.py --task combine_review_pdfs --input_file path/to/review1.pdf
         "--app-eval",
         dest="app_eval",
         action="store_true",
-        help="After redaction, score outputs against agent-redact/eval gold (see APP_EVAL_* env).",
+        help="After redaction, score outputs against app_evals gold (see APP_EVAL_* env).",
     )
     pdf_group.add_argument(
         "--deny_list_file",
@@ -1159,6 +1160,15 @@ def resolve_chosen_local_ocr_model_for_redaction(args) -> str:
     return str(model)
 
 
+def resolve_hybrid_textract_bedrock_vlm(args) -> bool:
+    """Hybrid Textract + Bedrock VLM flag: explicit --hybrid/--no_hybrid wins;
+    when the flag is absent the argparse value is None (not missing), so a plain
+    getattr(..., default) would pass None through and silently override the
+    HYBRID_TEXTRACT_BEDROCK_VLM config default. Fall back to config on None."""
+    value = getattr(args, "hybrid_textract_bedrock_vlm", None)
+    return HYBRID_TEXTRACT_BEDROCK_VLM if value is None else bool(value)
+
+
 def main(direct_mode_args={}):
     """
     A unified command-line interface to prepare, redact, and anonymise various document types.
@@ -1537,10 +1547,8 @@ def main(direct_mode_args={}):
                             is not None
                             else OCR_FIRST_PASS_MAX_WORKERS
                         ),
-                        hybrid_textract_bedrock_vlm=getattr(
-                            args,
-                            "hybrid_textract_bedrock_vlm",
-                            HYBRID_TEXTRACT_BEDROCK_VLM,
+                        hybrid_textract_bedrock_vlm=resolve_hybrid_textract_bedrock_vlm(
+                            args
                         ),
                         overwrite_existing_ocr_results=getattr(
                             args,
@@ -2493,10 +2501,8 @@ def main(direct_mode_args={}):
                             getattr(args, "ocr_first_pass_max_workers", None)
                             or OCR_FIRST_PASS_MAX_WORKERS
                         ),
-                        hybrid_textract_bedrock_vlm=getattr(
-                            args,
-                            "hybrid_textract_bedrock_vlm",
-                            HYBRID_TEXTRACT_BEDROCK_VLM,
+                        hybrid_textract_bedrock_vlm=resolve_hybrid_textract_bedrock_vlm(
+                            args
                         ),
                         overwrite_existing_ocr_results=getattr(
                             args,

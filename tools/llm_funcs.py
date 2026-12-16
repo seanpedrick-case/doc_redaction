@@ -118,6 +118,15 @@ def _get_loaded_vlm_model_and_tokenizer():
     return get_loaded_vlm_model_and_tokenizer()
 
 
+class NonRetryableLLMError(RuntimeError):
+    """
+    LLM call failure that waiting/retrying cannot fix (e.g. misconfiguration:
+    USE_TRANSFORMERS_VLM_MODEL_AS_LLM=True while no local VLM is loaded).
+
+    ``send_request`` re-raises these immediately instead of sleeping and retrying.
+    """
+
+
 def load_local_llm_for_task(model=None, tokenizer=None, assistant_model=None):
     """
     Return (model, tokenizer, assistant_model) for local LLM tasks.
@@ -141,7 +150,7 @@ def load_local_llm_for_task(model=None, tokenizer=None, assistant_model=None):
                 tokenizer if tokenizer is not None else vlm_tokenizer,
                 assistant_model,
             )
-        raise RuntimeError(
+        raise NonRetryableLLMError(
             "USE_TRANSFORMERS_VLM_MODEL_AS_LLM is True but the local VLM is not loaded. "
             "Enable SHOW_VLM_MODEL_OPTIONS and SELECTED_LOCAL_TRANSFORMERS_VLM_MODEL, "
             "or set USE_TRANSFORMERS_VLM_MODEL_AS_LLM=False to load "
@@ -1381,6 +1390,9 @@ def send_request(
                 # print("Successful call to Gemini model.")
                 break
             except Exception as e:
+                if isinstance(e, NonRetryableLLMError):
+                    # Configuration error (e.g. VLM-as-LLM requested but not loaded) — retrying cannot help
+                    raise
                 # If fails, try again after X seconds in case there is a throttle limit
                 print(
                     "Call to Gemini model failed:",
@@ -1418,6 +1430,12 @@ def send_request(
                 # print("Successful call to Claude model.")
                 break
             except Exception as e:
+                if isinstance(
+                    e, NonRetryableLLMError
+                ) or _is_non_retryable_bedrock_error(e):
+                    # Configuration/validation errors (e.g. maxTokens above the
+                    # model limit) — retrying cannot help
+                    raise
                 # If fails, try again after X seconds in case there is a throttle limit
                 print(
                     "Call to Bedrock model failed:",
@@ -1479,6 +1497,8 @@ def send_request(
                 )
                 break
             except Exception as e:
+                if isinstance(e, NonRetryableLLMError):
+                    raise
                 print(
                     "Call to Azure/OpenAI model failed:",
                     e,
@@ -1562,6 +1582,9 @@ def send_request(
 
                 break
             except Exception as e:
+                if isinstance(e, NonRetryableLLMError):
+                    # Configuration error (e.g. VLM-as-LLM requested but not loaded) — retrying cannot help
+                    raise
                 # If fails, try again after X seconds in case there is a throttle limit
                 print(
                     "Call to local model failed:",
@@ -1606,6 +1629,9 @@ def send_request(
 
                 break
             except Exception as e:
+                if isinstance(e, NonRetryableLLMError):
+                    # Configuration error (e.g. VLM-as-LLM requested but not loaded) — retrying cannot help
+                    raise
                 # If fails, try again after X seconds in case there is a throttle limit
                 print(
                     "Call to inference-server API failed:",
@@ -2119,6 +2145,56 @@ def construct_azure_client(in_api_key: str, endpoint: str) -> Tuple[object, dict
         raise
 
 
+def _bedrock_model_deprecates_temperature(model_choice: str) -> bool:
+    """
+    Returns True for Bedrock model IDs where the Converse API rejects `temperature`
+    with a ValidationException. Newer Anthropic Claude models (major version 5+,
+    e.g. Claude Sonnet 5, Opus 5.5) deprecate `temperature`. Handles region-prefixed
+    IDs such as "us.anthropic.claude-sonnet-5-..." and inference profile IDs.
+    """
+    if not model_choice:
+        return False
+    match = re.search(r"claude-[a-z]+-(\d+)", model_choice.lower())
+    return match is not None and int(match.group(1)) >= 5
+
+
+def _bedrock_model_max_output_tokens(model_choice: str) -> int | None:
+    """Per-model Converse ``maxTokens`` cap, or None when uncapped/unknown.
+
+    Amazon Nova models reject ``maxTokens`` above their limit with a
+    ValidationException (the service reports a 10,000-token maximum), so the
+    request must be clamped before sending. Override the Nova cap with
+    ``AWS_BEDROCK_NOVA_MAX_OUTPUT_TOKENS``.
+    """
+    if not model_choice:
+        return None
+    name = model_choice.lower()
+    if "nova" in name and "amazon" in name:
+        try:
+            return int(os.environ.get("AWS_BEDROCK_NOVA_MAX_OUTPUT_TOKENS") or 10000)
+        except ValueError:
+            return 10000
+    return None
+
+
+def _is_non_retryable_bedrock_error(exc: Exception) -> bool:
+    """True for Bedrock ClientErrors that retrying can never fix (validation,
+    access, model-not-found) — e.g. maxTokens above the model's limit."""
+    try:
+        from botocore.exceptions import ClientError
+    except ImportError:
+        return False
+    if not isinstance(exc, ClientError):
+        return False
+    code = (exc.response.get("Error") or {}).get("Code", "")
+    return code in {
+        "ValidationException",
+        "AccessDeniedException",
+        "ResourceNotFoundException",
+        "ModelNotReadyException",
+    }
+
+
 def call_aws_bedrock(
     prompt: str,
     system_prompt: str,
@@ -2145,10 +2221,23 @@ def call_aws_bedrock(
     The function constructs the request configuration, invokes the model, extracts the response text, and returns a ResponseObject containing the text and metadata.
     """
 
+    # Clamp maxTokens to the model's Converse limit: exceeding it is a
+    # ValidationException that no retry can fix (e.g. Amazon Nova caps at
+    # 10,000 tokens while LLM_MAX_NEW_TOKENS may be higher).
+    model_cap = _bedrock_model_max_output_tokens(model_choice)
+    if model_cap is not None and max_tokens > model_cap:
+        print(
+            f"Clamping maxTokens for {model_choice} from {max_tokens} to {model_cap} "
+            f"(model limit; override with AWS_BEDROCK_NOVA_MAX_OUTPUT_TOKENS)."
+        )
+        max_tokens = model_cap
+
     inference_config = {
         "maxTokens": max_tokens,
-        "temperature": temperature,
     }
+    # Newer Anthropic models (Claude 5+) reject `temperature` in the Converse API.
+    if not _bedrock_model_deprecates_temperature(model_choice):
+        inference_config["temperature"] = temperature
 
     # Using an assistant prefill only works for Anthropic models.
     if assistant_prefill and "anthropic" in model_choice:
@@ -2179,35 +2268,43 @@ def call_aws_bedrock(
 
     system_prompt_list = [{"text": system_prompt}]
 
+    # Anthropic reasoning models (Claude 5+) can burn the whole max_tokens budget
+    # on extended thinking and return a reasoning-only response (no text block),
+    # which used to crash response parsing with "list index out of range". This
+    # call is a structured JSON extraction task, so disable thinking for
+    # Anthropic models to guarantee a text block within budget.
+    extra_request_fields = None
+    if "anthropic" in (model_choice or "").lower():
+        extra_request_fields = {"thinking": {"type": "disabled"}}
+
     last_error = None
     for attempt in range(1, max_retries + 1):
         try:
             # The converse API call.
-            api_response = bedrock_runtime.converse(
-                modelId=model_choice,
-                messages=messages,
-                system=system_prompt_list,
-                inferenceConfig=inference_config,
-            )
+            converse_kwargs = {
+                "modelId": model_choice,
+                "messages": messages,
+                "system": system_prompt_list,
+                "inferenceConfig": inference_config,
+            }
+            if extra_request_fields:
+                converse_kwargs["additionalModelRequestFields"] = extra_request_fields
+            api_response = bedrock_runtime.converse(**converse_kwargs)
 
             output_message = api_response["output"]["message"]
 
-            if "reasoningContent" in output_message["content"][0]:
-                # Extract the reasoning text
-                output_message["content"][0]["reasoningContent"]["reasoningText"][
-                    "text"
-                ]
-
-                # Extract the output text
-                if assistant_prefill_added:
-                    text = assistant_prefill + output_message["content"][1]["text"]
-                else:
-                    text = output_message["content"][1]["text"]
-            else:
-                if assistant_prefill_added:
-                    text = assistant_prefill + output_message["content"][0]["text"]
-                else:
-                    text = output_message["content"][0]["text"]
+            # Content is a list of blocks (text / reasoningContent / toolUse ...);
+            # take the first text block instead of assuming fixed indices —
+            # reasoning-only or empty responses have no text block at [0]/[1]
+            # and previously raised "list index out of range" here.
+            content_blocks = output_message.get("content") or []
+            text = ""
+            for block in content_blocks:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    text = block["text"]
+                    break
+            if assistant_prefill_added:
+                text = assistant_prefill + text
 
             # The usage statistics are neatly provided in the 'usage' key.
             usage = api_response["usage"]
@@ -2222,6 +2319,12 @@ def call_aws_bedrock(
 
         except Exception as e:
             last_error = e
+            if _is_non_retryable_bedrock_error(e):
+                # Validation/access errors (e.g. maxTokens above the model limit,
+                # input too long) can never succeed on retry — fail fast.
+                raise RuntimeError(
+                    f"Bedrock converse rejected the request (non-retryable): {e}"
+                ) from e
             if attempt < max_retries:
                 print(
                     f"Bedrock converse API attempt {attempt}/{max_retries} failed: {e}. "

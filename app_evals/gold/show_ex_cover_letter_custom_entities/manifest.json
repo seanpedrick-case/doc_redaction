@@ -1,0 +1,18 @@
+{
+  "case_id": "show_ex_cover_letter_custom_entities",
+  "description": "Gradio SHOW_EXAMPLES: Titles, Person, Dates entity sets.",
+  "input_pdf": "doc_redaction/example_data/graduate-job-example-cover-letter.pdf",
+  "derived_instructions_version": 1,
+  "eval_consumer": "app",
+  "source": "SHOW_EXAMPLES",
+  "app_example_label": "PDF redaction with custom entities (Titles, Person, Dates)",
+  "text_extract_method_ui": "Local OCR model - PDFs without selectable text",
+  "pii_method": "Local",
+  "local_ocr_method": null,
+  "page_min": null,
+  "page_max": null,
+  "text_extraction_only": false,
+  "notes": "Scaffolded from app.py examples. Add ideal_review_file.csv, ocr_results_with_words.csv, and tune must_redact.txt after a blessed run.",
+  "input_pdf_sha256": "71cc851d41f80dd8b045af32657b76bf85dd8f72d39ae08fa43dc7a78256fe35",
+  "instructions_sha256": "5166c9ee94bbd6fc3a96cdf5a521a3e991c9e0272f15903c958d4fc3bf23273a"
+}

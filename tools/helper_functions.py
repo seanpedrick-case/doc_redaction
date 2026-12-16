@@ -38,6 +38,7 @@ from tools.config import (
     DEFAULT_LOCAL_OCR_MODEL,
     DOCUMENT_REDACTION_BUCKET,
     ENFORCE_COST_CODES,
+    GLINER_PII_OPTION,
     INFERENCE_SERVER_PII_OPTION,
     INPUT_FOLDER,
     LANGUAGE_CHOICES,
@@ -2519,6 +2520,8 @@ def show_info_box_on_click(
     in_fully_redacted_list,
     in_fully_redacted_list_state,
     total_pdf_page_count,
+    page_min,
+    page_max,
 ):
     from tools.example_data_paths import resolve_gradio_example_file_paths
     from tools.malware_scan import mark_gradio_example_files_malware_clean
@@ -2588,8 +2591,8 @@ def show_info_box_on_click(
     # This ensures visibility is correct even when clicking examples with the same PII method
     # Determine visibility based on PII method (same logic as handle_main_pii_method_selection)
     is_no_redaction = pii_identification_method_drop == NO_REDACTION_PII_OPTION
-    show_local_entities = (
-        not is_no_redaction and pii_identification_method_drop == LOCAL_PII_OPTION
+    show_local_entities = not is_no_redaction and (
+        pii_identification_method_drop in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
     )
     show_comprehend_entities = (
         not is_no_redaction and pii_identification_method_drop == AWS_PII_OPTION
@@ -2692,8 +2695,8 @@ def show_info_box_on_click_ocr_examples(
     )
 
     is_no_redaction = pii_identification_method_drop == NO_REDACTION_PII_OPTION
-    show_local_entities = (
-        not is_no_redaction and pii_identification_method_drop == LOCAL_PII_OPTION
+    show_local_entities = not is_no_redaction and (
+        pii_identification_method_drop in (LOCAL_PII_OPTION, GLINER_PII_OPTION)
     )
     is_llm_method = not is_no_redaction and (
         pii_identification_method_drop == LOCAL_TRANSFORMERS_LLM_PII_OPTION

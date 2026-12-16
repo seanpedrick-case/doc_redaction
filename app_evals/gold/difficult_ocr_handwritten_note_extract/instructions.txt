@@ -1,0 +1,1 @@
+- Extract text only (no PII redaction pass)

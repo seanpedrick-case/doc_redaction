@@ -33,7 +33,7 @@ Redact and review **`{FILE_NAME}`** from **`{INPUT_PATH}`**.
 | **1 — Initial redaction** | `doc-redaction-app` | `skills/doc-redaction-app/SKILL.md` | First: `/doc_redact`, download artifacts to `{OUTPUT_BASE}output_redact/` |
 | **2 — Pass 1 review** | `doc-redaction-modifications` | `skills/doc-redaction-modifications/SKILL.md` | CSV edits, `verify_redaction_coverage`, suspicious-row prune, `/review_apply`, post-apply checks |
 | **3 — Parallel Pass 1 (optional)** | `doc-redact-page-review` | `skills/doc-redact-page-review/SKILL.md` | **Only if** `{PAGE_RANGE}` is large and you split Pass 1 across subagents; parent still merges and applies **once** |
-| **Pass 2 VLM (optional)** | `doc-redaction-modifications` § Pass 2 | same file | **Only if** Pass 2 criteria below are met — not for initial review |
+| **Pass 2 VLM (required when triggered)** | `doc-redaction-modifications` § Pass 2 | same file | **Mandatory if** any Pass 2 trigger below fires (incl. `CUSTOM_VLM_FACES`/`CUSTOM_VLM_SIGNATURE` rows, `pages_flagged_for_vlm`) — not for initial review |
 
 **Rules:**
 
@@ -56,7 +56,7 @@ These rules prevent common LLM mistakes on real runs. **Skills define mechanics;
 | **When is Pass 1 done?** | “Pixel-black = good enough” while `pass_strict: false` | **Default deliverable gate:** post-apply **`pass_strict: true`**. If you cannot reach it, **stop and report** — do not silently ship (see exception table below). |
 | **`text_layer_leaks` + `coord_mismatch_or_image_text`** | Add ever-wider/full-page boxes until `get_text()` is clean | Often **decorative/image overlay** text. Check **`pixel_failures`** and manual pixel samples. If **pixels are black** but text stream still contains the term, **do not** keep adding full-span boxes — document as a known limitation or run **Pass 2** on those pages only. |
 | **Coverage regex too narrow** | Only regex the org keyword (e.g. `Lambeth`) when user said “redact any names” | Derive **`must_redact`** from **all** user bullets (names, org terms, faces policy). For “any names”, include a name pattern (e.g. `\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+\b`) **plus** explicit name tokens from the review CSV / word OCR — not org terms alone. |
-| **`verify_redaction_coverage` paths** | Upload CSV via `/gradio_api/upload` and pass `/tmp/gradio_tmp/...` to Agent API; use Pi-container paths on `/agent/*` | **Shared disk:** **`POST /agent/verify_redaction_coverage`** with **server paths** under app `OUTPUT_FOLDER`. **Split container (Pi + redaction service):** **pre-apply** — `python tools/verify_redaction_coverage.py` on **downloaded** CSV/PDF in your session workspace (edited CSV is not on the redaction server); **post-apply** — **`POST /agent/verify_redaction_coverage`** at `{GRADIO_URL}` with **server paths** from `/review_apply` (`extract_server_paths`). All Agent API paths must already exist on the redaction server — never Pi workspace or upload-temp paths. |
+| **`verify_redaction_coverage` paths** | Upload CSV via `/gradio_api/upload` and pass `/tmp/gradio_tmp/...` to Agent API; use Pi-container paths on `/agent/*` | **Shared disk:** **`POST /agent/verify_redaction_coverage`** with **server paths** under app `OUTPUT_FOLDER`. **Split container (Pi + redaction service):** **pre-apply** — `python tools/verify_redaction_coverage.py` on **downloaded** CSV/PDF in your session workspace (edited CSV is not on the redaction server); **post-apply** — **`POST /agent/verify_redaction_coverage`** at `{GRADIO_URL}` with **server paths** from `/review_apply` (`extract_server_paths`). All Agent API paths must already exist on the redaction server — never Pi workspace or upload-temp paths. **Local Docker (agent + redaction-app containers):** `/agent/*` validates paths **on the redaction server** (its repo root, `INPUT_FOLDER`, `OUTPUT_FOLDER` — in the container `/home/user/app`, `/home/user/app/input`, `/home/user/app/output`); repo-checkout (`/workspace/doc_redaction/...`), `~/.pi`, and `/tmp/gradio_tmp/...` paths return **403** (expected path validation, not a missing endpoint). Shared `./workspace` is mounted at `/home/user/app/workspace` in both containers here, but prefer server `OUTPUT_FOLDER` paths for `/agent/*` — they are guaranteed to resolve. |
 | **`CUSTOM_VLM_FACES` on `/doc_redact`** | Assume face boxes exist; skip face QA | Face detection may return **zero rows**. If user requires face-photo redaction and review CSV has **no face boxes**, treat as **Pass 2 / flagged-page** work — do not mark the task complete without noting face coverage. |
 | **Draft vs deliverable PDF** | Post-apply checks on `*_redactions_for_review.pdf` or early `*_redacted.pdf` from `/doc_redact` | Verify against **post-apply** `*_redacted.pdf` from **`/review_apply`**, basename ending in `_redacted.pdf`. |
 | **Initial `/doc_redact` output** | Treat first-run `*_redacted.pdf` as final | Treat as **draft**. Pass 1 review + **`/review_apply`** is required unless the user explicitly waives review. |
@@ -75,9 +75,9 @@ Fill this in the summary markdown — **do not deliver without it** when `pass_s
 
 ### Two-pass model (Pass 1 is the deliverable)
 
-**Default: Pass 1 only.** Pass 1 must be sufficient for delivery unless Pass 2 criteria below are met after Pass 1 completes.
+**Default: Pass 1 only.** Pass 1 must be sufficient for delivery unless a Pass 2 trigger below is met after Pass 1 completes — the deterministic triggers (`pages_flagged_for_vlm`, `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows) are **mandatory**, not optional.
 
-**Do not run VLM on every page.** Do not spawn per-page VLM subagents unless I explicitly request Pass 2 or Pass 1 leaves pages in `pages_flagged_for_vlm`.
+**Do not run VLM on every page.** Do not spawn per-page VLM subagents on all pages — but when I explicitly request Pass 2, Pass 1 leaves pages in `pages_flagged_for_vlm`, or the Pass 1 review CSV contains `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows, targeted Pass 2 on those pages is **required before you finish**.
 
 ---
 
@@ -104,23 +104,24 @@ Fill this in the summary markdown — **do not deliver without it** when `pass_s
    - Post-apply coverage: **`pass_strict: true`** (required unless **Delivery exception** table in summary is filled — see anti-confusion rules)
    - Practitioner / allow-list names not over-redacted (per user requirements)
    - Deliverable PDF is **post-apply** `*_redacted.pdf` under **`{OUTPUT_BASE}review/output_review_final/`**
-   - Write a brief summary markdown under **`{OUTPUT_BASE}review/`** (what was done, coverage results, any pages still needing optional Pass 2 or user sign-off)
+   - Write a brief summary markdown under **`{OUTPUT_BASE}review/`** (what was done, coverage results, Pass 2 VLM results for any triggered pages, any pages still needing user sign-off)
 
 **Hard gates:** (1) deliverable = post-apply `*_redacted.pdf` only via `/review_apply`; (2) `pass_strict: true` required unless you fill the Delivery exception table; (3) at most two `/review_apply` calls total in Pass 1; (4) batch CSV fixes — no apply-per-row loops; (5) PyMuPDF may only help write CSV rows, not replace `/review_apply`.
 
 ---
 
-### Pass 2 (optional — strict gate)
+### Pass 2 (required when a deterministic trigger fires — strict gate)
 
-**Do not start Pass 2 unless one of the following is true:**
+**Start Pass 2 when ANY of the following is true** — the deterministic triggers (bold rows) are **mandatory**, not optional:
 
 | Criterion | Action |
 |-----------|--------|
 | I explicitly ask for visual / VLM review | Run Pass 2 only on pages or range I specify, or on `pages_flagged_for_vlm` if I say “flagged pages only” |
-| Post-apply coverage lists **`pages_flagged_for_vlm`** | VLM **only those pages** (sequential, max 1 concurrent on local VLM) |
+| Post-apply coverage lists **`pages_flagged_for_vlm`** | **Mandatory:** VLM **only those pages** (sequential, max 1 concurrent on local VLM) |
 | Page has **`uncovered_terms`** for must-redact regex after Pass 1 fixes | Targeted Pass 2 on that page |
 | Page has **`text_layer_leaks`** or **`pixel_failures`** | Targeted Pass 2 on that page. If **`leak_likely_causes`** is `coord_mismatch_or_image_text` and **`pixel_failures` is empty**, prefer Pass 2 visual check over repeated full-span CSV boxes. |
 | Handwriting, stamps, signatures, or ink **absent from word OCR** and suspected to contain policy PII | Targeted Pass 2 on that page after noting why in the summary |
+| Pass 1 review CSV / coverage report shows **`CUSTOM_VLM_FACES`** or **`CUSTOM_VLM_SIGNATURE`** rows on a page | **Mandatory:** targeted Pass 2 on that page — VLM-detected face/signature boxes are often slightly misplaced and verify_coverage may still count the page as pass. Never finish with these rows unchecked |
 
 **Do not run Pass 2 for:**
 
@@ -213,7 +214,7 @@ After chunked redact: merge review CSVs with **`combine_review_csvs`** (Agent AP
 4. Prune suspicious rows → re-verify until **`pass_with_cleanup: true`**.
 5. **One** `/review_apply` → post-apply verify with `redacted_pdf_path`.
 6. Optional: **`find_duplicate_pages`** — review one page per duplicate cluster, propagate CSV patterns.
-7. Pass 2 VLM **only** on `pages_flagged_for_vlm` or user-specified ranges — **never** full-document visual sweep.
+7. Pass 2 VLM **only** on `pages_flagged_for_vlm`, user-specified ranges, or pages with `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows — **never** full-document visual sweep.
 
 ### Resume checkpoints
 

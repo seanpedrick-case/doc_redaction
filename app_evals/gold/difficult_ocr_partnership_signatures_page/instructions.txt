@@ -1,0 +1,3 @@
+- Process page 6 only
+- Redact any instance of CUSTOM, CUSTOM_VLM_SIGNATURE, EMAIL_ADDRESS, PERSON, PERSON_NAME, PHONE_NUMBER, STREET_ADDRESS, STREETNAME, TITLES, UKPOSTCODE
+- When using AWS Textract, include signature extraction in handwriting options

@@ -1,0 +1,11 @@
+﻿image,page,label,color,xmin,ymin,xmax,ymax,id,text
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,STREETNAME - ADDRESS,"(128, 128, 128)",0.1344,0.1095,0.2729,0.1208,SJp1vt2CqS5u,123 Main Street
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,ADDRESS,"(128, 128, 128)",0.1344,0.1312,0.3292,0.1441,ydrqGA1ZfJTJ,"Hometown , TX 77008"
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,NAME,"(128, 128, 128)",0.1344,0.1965,0.2344,0.2077,4UAffVGe7Zi8,Mark Smith
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,STREETNAME - ADDRESS,"(128, 128, 128)",0.1354,0.2609,0.2656,0.2746,PkC9x4EjxGB7,555 Broadway
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,ADDRESS,"(128, 128, 128)",0.1344,0.2826,0.301,0.2963,VtGBmurhhCOr,"Cityland , KS 66214"
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,TITLES,"(128, 128, 128)",0.1833,0.3808,0.2042,0.3921,rhMQJjevHd3a,Mr
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,TITLES - NAME,"(128, 128, 128)",0.1833,0.3808,0.2656,0.3921,x6DbkimYuudU,Mr Smith
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,NAME,"(128, 128, 128)",0.2156,0.3808,0.2656,0.3921,LgnFkWX8rRr2,Smith
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,PHONE,"(128, 128, 128)",0.6344,0.781,0.7594,0.7923,udY08BEtKMxj,123-456-7890
+/tmp/gradio_tmp/3eabe4751981b95528af21042a2d86499a37d4bd2aa2bd643bb1596663cd5cf2/example_complaint_letter.jpg,1,NAME,"(128, 128, 128)",0.1344,0.847,0.2188,0.8583,t4rMGRSX3uNL,Jane Doe

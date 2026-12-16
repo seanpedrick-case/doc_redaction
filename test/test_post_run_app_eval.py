@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[1]
-_EVAL = _REPO / "agent-redact" / "eval"
+_EVAL = _REPO / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
@@ -33,7 +33,7 @@ def test_resolve_gold_none_when_auto_off(monkeypatch, tmp_path):
 
 
 def test_run_app_gates_ocr_only_on_example_smoke(monkeypatch, tmp_path):
-    smoke = _REPO / "agent-redact" / "eval" / "gold" / "example_smoke"
+    smoke = _REPO / "app_evals" / "gold" / "example_smoke"
     if not smoke.is_dir():
         return
     run_dir = tmp_path / "run"

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[1]
-_EVAL = _REPO / "agent-redact" / "eval"
+_EVAL = _REPO / "app_evals"
 _SHARED = _REPO / "agent-redact" / "shared"
 _PI = _REPO / "agent-redact" / "pi"
 for p in (_EVAL, _SHARED, _PI):

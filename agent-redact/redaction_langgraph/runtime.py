@@ -13,6 +13,10 @@ _AGENT_REDACT_ROOT = Path(__file__).resolve().parents[1]
 if str(_AGENT_REDACT_ROOT) not in sys.path:
     sys.path.insert(0, str(_AGENT_REDACT_ROOT))
 
+_REPO_ROOT = _AGENT_REDACT_ROOT.parent
+if (_REPO_ROOT / "app_evals").is_dir() and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 _SHARED_DIR = _AGENT_REDACT_ROOT / "shared"
 if str(_SHARED_DIR) not in sys.path:
     sys.path.insert(0, str(_SHARED_DIR))
@@ -27,6 +31,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa
 from redaction_langgraph.graph import build_redaction_agent  # noqa: E402
 from redaction_langgraph.llm_errors import (  # noqa: E402
     is_context_overflow_error,
+    is_malformed_tool_call_response_error,
     is_tool_call_json_parse_error,
 )
 from redaction_langgraph.message_context import (  # noqa: E402
@@ -62,6 +67,8 @@ class LangGraphAgentRuntime(AgentRuntime):
         self._lock = threading.Lock()
         self._pending_ui_notices: list[dict[str, Any]] = []
         self._pending_ui_history: list[dict[str, Any]] = []
+        self._llm_input_tokens = 0
+        self._llm_output_tokens = 0
 
     @property
     def orchestrator(self) -> str:
@@ -70,6 +77,14 @@ class LangGraphAgentRuntime(AgentRuntime):
     @property
     def running(self) -> bool:
         return self._running
+
+    @property
+    def llm_token_usage(self) -> dict[str, int]:
+        """Cumulative LLM token usage reported by the chat model this session."""
+        return {
+            "input_tokens": self._llm_input_tokens,
+            "output_tokens": self._llm_output_tokens,
+        }
 
     @property
     def prompt_stream_active(self) -> bool:
@@ -95,6 +110,8 @@ class LangGraphAgentRuntime(AgentRuntime):
         self._messages = []
         self._abort_requested = False
         self._is_compacting = False
+        self._llm_input_tokens = 0
+        self._llm_output_tokens = 0
         reset_langgraph_tool_session_state(self._session_hash)
 
     def set_model(self, provider: str, model_id: str) -> dict[str, Any]:
@@ -155,6 +172,12 @@ class LangGraphAgentRuntime(AgentRuntime):
         loop_break_requested: list[bool] | None = None,
     ) -> Iterator[AgentStreamEvent]:
         if isinstance(msg, AIMessage):
+            usage = msg.usage_metadata if isinstance(msg.usage_metadata, dict) else {}
+            try:
+                self._llm_input_tokens += int(usage.get("input_tokens") or 0)
+                self._llm_output_tokens += int(usage.get("output_tokens") or 0)
+            except (TypeError, ValueError):
+                pass
             text = self._stringify_content(msg.content)
             if text:
                 assistant_chunks.append(text)
@@ -289,12 +312,11 @@ class LangGraphAgentRuntime(AgentRuntime):
             if self._graph is None:
                 raise AgentRuntimeError("LangGraph agent is not initialized.")
 
-            from eval.arize_monitoring import (
+            from app_evals.arize_monitoring import (
                 agent_turn_span,
                 arize_session_context,
                 langgraph_trace_config,
             )
-
             from redaction_langgraph.graph import graph_recursion_limit
 
             with arize_session_context(self._session_hash):
@@ -403,9 +425,9 @@ class LangGraphAgentRuntime(AgentRuntime):
                                         raise
                                     continue
 
-                                if (
-                                    not tool_json_retried
-                                    and is_tool_call_json_parse_error(exc)
+                                if not tool_json_retried and (
+                                    is_tool_call_json_parse_error(exc)
+                                    or is_malformed_tool_call_response_error(exc)
                                 ):
                                     tool_json_retried = True
                                     _rollback_round()
@@ -481,7 +503,8 @@ class LangGraphAgentRuntime(AgentRuntime):
                         )
                     elif workflow_incomplete:
                         done_text = (
-                            "Agent finished (workflow incomplete — review_apply not run; "
+                            "Agent finished (workflow incomplete — Pass 1 review_apply "
+                            "and/or Pass 2 VLM check outstanding; "
                             "use **Send** to continue or restart the task)."
                         )
                     yield AgentStreamEvent(

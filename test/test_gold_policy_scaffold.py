@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-_EVAL = Path(__file__).resolve().parents[1] / "agent-redact" / "eval"
+_EVAL = Path(__file__).resolve().parents[1] / "app_evals"
 _REPO = _EVAL.parents[1]
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))

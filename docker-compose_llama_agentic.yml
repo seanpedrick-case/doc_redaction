@@ -6,17 +6,19 @@
 # (same filename per repo) and -hf downloads are not shared across profiles.
 # Example CLI commands (all are recommended for 24gb VRAM systems minimum, add --build to the below commands if you want to rebuild the app images):
 
-# docker compose -f docker-compose_llama_agentic.yml --profile 35b_36 up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile 27b_38 up -d
+# docker compose -f docker-compose_llama_agentic.yml --profile 35b_36 up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-31b up -d
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-26b up -d
+# docker compose -f docker-compose_llama_agentic.yml --profile inkling2-mini up -d
+# docker compose -f docker-compose_llama_agentic.yml --profile qwen4-35b up -d
 
 # Optional Gradio post-run eval (DeepEval / eval_summary.json): set INSTALL_AGENT_EVAL=1
 # in .env (or the shell) and rebuild the agent image:
 #   INSTALL_AGENT_EVAL=1 docker compose -f docker-compose_llama_agentic.yml --profile 27b_38 up -d --build agent-38
 # Runtime-only (no rebuild): AGENT_INSTALL_EVAL_DEPS=true in config/agent.env (start.sh pip install).
 #
-# Main redaction app eval (APP_EVAL_ENABLED): host gold + ./output + ./agent-redact/eval/outputs
+# Main redaction app eval (APP_EVAL_ENABLED): host gold + ./output + ./app_evals/outputs
 # (eval_run_summary.csv) are mounted (x-redaction-app-volumes) so outputs and CSV logs stay on disk.
 #   INSTALL_APP_EVAL=1 docker compose ... up -d --build redaction-app-llama
 # Or APP_EVAL_ENABLED=True in config/docker_app_config.env (entrypoint pip install once).
@@ -26,6 +28,8 @@
 # docker compose -f docker-compose_llama_agentic.yml --profile 35b_36 up -d agent-35b
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-31b up -d agent-gemma-31b
 # docker compose -f docker-compose_llama_agentic.yml --profile gemma4-26b up -d agent-gemma-26b
+# docker compose -f docker-compose_llama_agentic.yml --profile inkling2-mini up -d agent-inkling2-mini
+# docker compose -f docker-compose_llama_agentic.yml --profile qwen4-35b up -d agent-qwen4-35b
 
 # Cloud-backed agent (no local llama.cpp GPU model; redaction app still runs locally):
 # Set GEMINI_API_KEY (and optionally GOOGLE_API_KEY) in .env or config/agent.env before starting agent-gemini.
@@ -40,18 +44,32 @@
 # Optional Docker-only settings for redaction-app services: copy settings into
 # config/docker_app_config.env (see config/docker_app_config.env.example). Loaded
 # at container start; values in each service's environment: block override these.
+#
+# The repo-base .env is also loaded into the app/agent containers via env_file
+# (last entry, so it wins over config/agent.env / config/docker_app_config.env for
+# the same key) — set DeepEval judge vars there, e.g. USE_BEDROCK_JUDGE=1,
+# DEEPEVAL_BEDROCK_MODEL=anthropic.claude-sonnet-4-6, DEEPEVAL_BEDROCK_REGION,
+# plus AWS_REGION / AWS_PROFILE / AWS_ACCESS_KEY_ID etc. for Bedrock auth.
+# Optional pass-through vars use null form (no value) so they are omitted when
+# unset instead of shadowing env_file with an empty string.
 
 x-redaction-app-env: &redaction-app-env
   env_file:
     - path: config/docker_app_config.env
       required: false
+    # Repo-base .env last so its values also land in the container and win over
+    # config/docker_app_config.env for the same key (e.g. DeepEval judge vars
+    # USE_BEDROCK_JUDGE / DEEPEVAL_BEDROCK_MODEL). Keys pinned in a service's
+    # environment: block still take precedence over env_file.
+    - path: .env
+      required: false
 
 x-redaction-app-volumes: &redaction-app-volumes
   - ./workspace:/home/user/app/workspace:rw
   - ./output:/home/user/app/output:rw
-  - ./agent-redact/eval/gold:/home/user/app/agent-redact/eval/gold:ro
-  - ./agent-redact/eval/outputs:/home/user/app/agent-redact/eval/outputs:rw
-  - ./agent-redact/eval/runs:/home/user/app/agent-redact/eval/runs:rw
+  - ./app_evals/gold:/home/user/app/app_evals/gold:ro
+  - ./app_evals/outputs:/home/user/app/app_evals/outputs:rw
+  - ./app_evals/runs:/home/user/app/app_evals/runs:rw
 
 x-agent-common: &agent-common
   build:
@@ -65,6 +83,11 @@ x-agent-common: &agent-common
     - path: config/agent.env
       required: false
     - path: config/pi_agent.env
+      required: false
+    # Repo-base .env last so its values also land in the agent container and win
+    # over config/agent.env for the same key (e.g. USE_BEDROCK_JUDGE=1,
+    # DEEPEVAL_BEDROCK_MODEL=... to point DeepEval metrics at Bedrock).
+    - path: .env
       required: false
   ports:
     - "7862:7862"
@@ -97,6 +120,11 @@ x-agent-env: &agent-env
   # AGENT_DEFAULT_OCR_METHOD: ${AGENT_DEFAULT_OCR_METHOD:-hybrid-paddle-inference-server}
   # AGENT_DEFAULT_PII_METHOD: ${AGENT_DEFAULT_PII_METHOD:-Local}
   AGENT_LLAMA_BASE_URL: ${AGENT_LLAMA_BASE_URL:-http://llama-inference:8080/v1}
+  # DeepEval judge (USE_DEEPEVAL_OPENAI_MODEL) must reach the model server from inside the
+  # container: compose environment overrides env_file, so agent.env's
+  # DEEPEVAL_OPENAI_BASE_URL=http://localhost:8006/v1 (host-only) is replaced here with the
+  # shared llama-inference alias, matching AGENT_LLAMA_BASE_URL.
+  DEEPEVAL_OPENAI_BASE_URL: ${AGENT_LLAMA_BASE_URL:-http://llama-inference:8080/v1}
   AGENT_ORCHESTRATOR: ${AGENT_ORCHESTRATOR:-pi}
   AGENT_COMPACTION_ENABLED: ${AGENT_COMPACTION_ENABLED:-true}
   AGENTCORE_RUNTIME_URL: ${AGENTCORE_RUNTIME_URL:-}
@@ -106,10 +134,13 @@ x-agent-env: &agent-env
   GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
   AWS_REGION: ${AWS_REGION:-eu-west-2}
   AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-${AWS_REGION:-eu-west-2}}
-  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-  AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
-  AWS_PROFILE: ${AWS_PROFILE:-}
+  # Null form (no value) = pass through from .env/shell only when set; when unset
+  # the variable is omitted so env_file values (config/agent.env, .env) apply.
+  # The old `${VAR:-}` form set an empty string that shadowed env_file.
+  AWS_ACCESS_KEY_ID:
+  AWS_SECRET_ACCESS_KEY:
+  AWS_SESSION_TOKEN:
+  AWS_PROFILE:
   RUN_AWS_FUNCTIONS: ${RUN_AWS_FUNCTIONS:-False}
   PRIORITISE_SSO_OVER_AWS_ENV_ACCESS_KEYS: ${PRIORITISE_SSO_OVER_AWS_ENV_ACCESS_KEYS:-True}
   # Optional GuardDuty upload malware scan (needs RUN_AWS_FUNCTIONS=True + bucket)
@@ -155,6 +186,7 @@ x-redaction-app-build: &redaction-app-build
       - PADDLE_GPU_ENABLED=True
       - INSTALL_PADDLEOCR=True
       - INSTALL_APP_EVAL=${INSTALL_APP_EVAL:-0}
+      - INSTALL_GLINER=${INSTALL_GLINER:-1}
   shm_size: '8gb'
   deploy:
     resources:
@@ -266,7 +298,7 @@ services:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda13
     command:
       - -hf
-      - unsloth/Qwen3.8-27B-GGUF # For
+      - unsloth/Qwen3.8-27B-GGUF
       - --hf-file
       - Qwen3.8-27B-UD-Q6_K_XL.gguf
       - --mmproj-url
@@ -279,8 +311,8 @@ services:
       # - "cuda0,cuda1"
       # - -sm
       # - "row"
-      - --tensor-split
-      - "24,14"
+      # - --tensor-split
+      # - "24,14"
       - --ctx-size
       - "114688"
       - -ub
@@ -443,7 +475,7 @@ services:
       - --n-gpu-layers
       - "-1"
       # - --tensor-split
-      # - "24,16"
+      # - "24,15"
       - --ctx-size
       - "114688"
       - -ub
@@ -479,10 +511,10 @@ services:
       - "1800"
       - --split-mode
       - "layer"
-      # - --spec-type
-      # - "draft-mtp"
-      # - --spec-draft-n-max
-      # - "3"
+      - --spec-type
+      - "draft-mtp"
+      - --spec-draft-n-max
+      - "3"
     ports:
       - "8002:8080"
     volumes:
@@ -587,9 +619,185 @@ services:
         aliases:
           - llama-inference
 
+  # Inkling-2-Mini (Thinking Machines Lab, 26B MoE ~5B active, multimodal) UD-Q4_K_M is 16.6 GB
+  # -> fits on 24GB VRAM (Unsloth hardware table: 17-18 GB for the 4-bit).
+  inkling2-mini_q4_gguf:
+    profiles: ["inkling2-mini"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13
+    command:
+      - -hf
+      - unsloth/Inkling-2-Mini-GGUF
+      - --hf-file
+      - Inkling-2-Mini-UD-Q4_K_M.gguf
+      - --mmproj-url
+      - https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/mmproj-F16.gguf
+      - --ctx-size
+      - "114688"
+      # - -dev
+      # - "cuda0,cuda1"
+      # - --split-mode
+      # - "layer"
+      - -ub
+      - "384" # Greater than this will lead to CUDA OOM errors even on 24GB with multi GPU
+      - --fit
+      - "off"
+      - --jinja
+      - --reasoning
+      - "on"
+      - --reasoning_effort
+      - "low"
+      - --temp
+      - "1.0"
+      - --top-k
+      - "0"
+      - --top-p
+      - "1.0"
+      - --min-p
+      - "0.0"
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - --no-warmup
+      - --seed
+      - "42"
+      - --image_min_tokens
+      - "300"
+      - --parallel
+      - "1"
+      - --cache-type-k
+      - "q4_0"
+      - --cache-type-v
+      - "q4_0"
+      - --flash-attn
+      - "on"
+      - --threads
+      - "12"
+      - --threads-batch
+      - "12"
+      - --spec-type
+      - "draft-dspark"
+      - --spec-draft-n-max
+      - "3"
+    ports:
+      - "8004:8080"
+    volumes:
+      - ./models:/models
+      - hf-llama-cache-inkling2-mini:/root/.cache/llama.cpp
+      - hf-hub-cache-inkling2-mini:/root/.cache/huggingface
+    pull_policy: always
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 2
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/v1/models >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 8
+      start_period: 1200s
+    networks:
+      redaction-net-llama:
+        aliases:
+          - llama-inference
+
+  # Qwen4-35B-A3B (35B MoE, 3B active, multimodal, 1M native context) UD-IQ4_XS is ~19.1 GiB + an 11.5 GB engram shard.
+  # Unsloth recommends UD-IQ4_XS for 24GB VRAM GPUs; the n-gram engram table (per_layer_token_embd) is paged from
+  # SSD/CPU via --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU, saving >30% VRAM.
+  # Sampling per https://unsloth.ai/docs/models/qwen4 thinking mode: temp 1.0, top-p 0.95, top-k 20, min-p 0.0,
+  # presence-penalty 0.0, repeat-penalty 1.0. MTP speculative decoding is embedded in the GGUF (draft-mtp, n-max 2).
+  qwen4-35b_iq4xs_gguf:
+    profiles: ["qwen4-35b"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13
+    command:
+      - -hf
+      - unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS
+      - --mmproj-url
+      - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-BF16.gguf
+      - --n-gpu-layers
+      - "-1"
+      - --ctx-size
+      - "131072" # "262144"
+      # - --tensor-split
+      # - "24,14"
+      - --load-mode
+      - "mmap"
+      - --lazy-mode
+      - "on"
+      - -ot
+      - "per_layer_token_embd=CPU"
+      - --fit
+      - "off"
+      - --temp
+      - "1.0"
+      - --top-k
+      - "20"
+      - --top-p
+      - "0.95"
+      - --min-p
+      - "0.0"
+      - --presence-penalty
+      - "0.0"
+      - --repeat-penalty
+      - "1"
+      - --jinja
+      - --chat-template-file
+      - /templates/chat_template.jinja
+      - --chat-template-kwargs
+      - "{\"preserve_thinking\": true}"
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - --no-warmup
+      - --seed
+      - "42"
+      - --n-cpu-moe
+      - "0" # Increase this value to fit within your available VRAM
+      - --image_min_tokens
+      - "300"
+      - --parallel
+      - "1"
+      - --cache-type-k
+      - "q8_0"
+      - --cache-type-v
+      - "q8_0"
+      - --spec-type
+      - "draft-mtp"
+      - --spec-draft-n-max
+      - "2"
+    ports:
+      - "8006:8080"
+    volumes:
+      - ./models:/models
+      - ./skills/chat_template.jinja:/templates/chat_template.jinja:ro
+      - hf-llama-cache-qwen4-35b:/root/.cache/llama.cpp
+      - hf-hub-cache-qwen4-35b:/root/.cache/huggingface
+    pull_policy: always
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/v1/models >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 8
+      start_period: 1200s
+    networks:
+      redaction-net-llama:
+        aliases:
+          - llama-inference
+
   redaction-app-llama:
     <<: *redaction-app-env
-    profiles: ["35b_36", "27b_36", "27b_38", "gemma4-31b", "gemma4-26b"]
+    profiles: ["35b_36", "27b_36", "27b_38", "gemma4-31b", "gemma4-26b", "inkling2-mini", "qwen4-35b"]
     image: redaction-app-main
     build:
       context: .              # Look in the current folder
@@ -601,6 +809,7 @@ services:
         - PADDLE_GPU_ENABLED=True
         - INSTALL_PADDLEOCR=True
         - INSTALL_APP_EVAL=${INSTALL_APP_EVAL:-0}
+        - INSTALL_GLINER=${INSTALL_GLINER:-1}
     shm_size: '8gb'
     depends_on:
       qwen36-35b_q4_gguf:
@@ -618,6 +827,12 @@ services:
       gemma4-26b_q4_gguf:
         condition: service_healthy
         required: false
+      inkling2-mini_q4_gguf:
+        condition: service_healthy
+        required: false
+      qwen4-35b_iq4xs_gguf:
+        condition: service_healthy
+        required: false
     environment:
       - FLAGS_fraction_of_gpu_memory_to_use=0.05
       - RUN_FASTAPI=True
@@ -625,6 +840,7 @@ services:
       - SHOW_PADDLE_MODEL_OPTIONS=True
       - SHOW_LOCAL_OCR_MODEL_OPTIONS=True
       - SHOW_LOCAL_PII_DETECTION_OPTIONS=True
+      - SHOW_GLINER_PII_OPTIONS=True
       - SHOW_INFERENCE_SERVER_PII_OPTIONS=True
       - SHOW_INFERENCE_SERVER_VLM_OPTIONS=True
       - SHOW_HYBRID_MODELS=True
@@ -636,25 +852,24 @@ services:
       - DEFAULT_LOCAL_OCR_MODEL=paddle
       - DEFAULT_PII_DETECTION_MODEL=Local
       - INFERENCE_SERVER_API_URL=http://llama-inference:8080
+      # DeepEval judge for main-app eval: point at the in-network model server,
+      # not app_config.env's host-only DEEPEVAL_OPENAI_BASE_URL=localhost:8006.
+      - DEEPEVAL_OPENAI_BASE_URL=http://llama-inference:8080/v1
       - DEFAULT_INFERENCE_SERVER_VLM_MODEL=""
       - DEFAULT_INFERENCE_SERVER_PII_MODEL=""
       - CUSTOM_VLM_BACKEND=inference_vlm
-      - MAX_WORKERS=12
-      - TESSERACT_MAX_WORKERS=8
       - PADDLE_MAX_WORKERS=1 # Keep this to 1 to avoid VRAM overflow or errors
       - LOAD_PADDLE_AT_STARTUP=False
       - EFFICIENT_OCR=True
       - SHOW_CUSTOM_VLM_ENTITIES=True
       - SESSION_OUTPUT_FOLDER=True
       - SAVE_PAGE_OCR_VISUALISATIONS=False
-      - HYBRID_OCR_CONFIDENCE_THRESHOLD=90
       - INCLUDE_OCR_VISUALISATION_IN_OUTPUT_FILES=True
       - PREPROCESS_LOCAL_OCR_IMAGES=False
       - INFERENCE_SERVER_DISABLE_THINKING=True
-      - MAX_NEW_TOKENS=8192
+      - MAX_NEW_TOKENS=16384
       - SAVE_EXAMPLE_HYBRID_IMAGES=False
       - SAVE_VLM_INPUT_IMAGES=False
-      - VLM_MAX_DPI=200.0
       - DEFAULT_NEW_BATCH_CHAR_COUNT=1250
       - REPORT_VLM_OUTPUTS_TO_GUI=True
       - REPORT_LLM_OUTPUTS_TO_GUI=True
@@ -701,20 +916,16 @@ services:
       - CLOUD_VLM_MODEL_CHOICE=${CLOUD_VLM_MODEL_CHOICE:-gemini-flash-latest}
       - CUSTOM_VLM_BACKEND=bedrock_vlm
       - SHOW_CUSTOM_VLM_ENTITIES=False
-      - MAX_WORKERS=8
-      - TESSERACT_MAX_WORKERS=4
       - PADDLE_MAX_WORKERS=1
       - LOAD_PADDLE_AT_STARTUP=False
       - EFFICIENT_OCR=True
       - SESSION_OUTPUT_FOLDER=True
       - SAVE_PAGE_OCR_VISUALISATIONS=False
-      - HYBRID_OCR_CONFIDENCE_THRESHOLD=90
       - INCLUDE_OCR_VISUALISATION_IN_OUTPUT_FILES=False
       - PREPROCESS_LOCAL_OCR_IMAGES=False
       - MAX_NEW_TOKENS=8192
       - SAVE_EXAMPLE_HYBRID_IMAGES=False
       - SAVE_VLM_INPUT_IMAGES=False
-      - VLM_MAX_DPI=200.0
       - ADD_VLM_BOUNDING_BOX_RULES=True
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
@@ -751,26 +962,24 @@ services:
       - CUSTOM_VLM_BACKEND=bedrock_vlm
       - HYBRID_TEXTRACT_BEDROCK_VLM=True
       - SHOW_CUSTOM_VLM_ENTITIES=True
-      - MAX_WORKERS=8
-      - TESSERACT_MAX_WORKERS=4
       - PADDLE_MAX_WORKERS=1
       - LOAD_PADDLE_AT_STARTUP=False
       - EFFICIENT_OCR=True
       - SESSION_OUTPUT_FOLDER=True
       - SAVE_PAGE_OCR_VISUALISATIONS=False
-      - HYBRID_OCR_CONFIDENCE_THRESHOLD=90
       - INCLUDE_OCR_VISUALISATION_IN_OUTPUT_FILES=False
       - PREPROCESS_LOCAL_OCR_IMAGES=False
-      - MAX_NEW_TOKENS=8192
+      - MAX_NEW_TOKENS=16384
       - SAVE_EXAMPLE_HYBRID_IMAGES=False
       - SAVE_VLM_INPUT_IMAGES=False
-      - VLM_MAX_DPI=200.0
       - ADD_VLM_BOUNDING_BOX_RULES=True
       - RUN_AWS_FUNCTIONS=True
       - PRIORITISE_SSO_OVER_AWS_ENV_ACCESS_KEYS=${PRIORITISE_SSO_OVER_AWS_ENV_ACCESS_KEYS:-True}
       - AWS_REGION=${AWS_REGION:-eu-west-2}
       - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-${AWS_REGION:-eu-west-2}}
-      - AWS_PROFILE=${AWS_PROFILE:-}
+      # List form without '=' (null): pass through from .env only when set,
+      # otherwise omit so the env_file chain (docker_app_config.env, then .env) applies.
+      - AWS_PROFILE
       - USAGE_LOG_FILE_NAME=usage_log.csv
       - SAVE_LOGS_TO_CSV=True
       - SAVE_LOGS_TO_DYNAMODB=False
@@ -783,9 +992,9 @@ services:
     volumes:
       - ./workspace:/home/user/app/workspace:rw
       - ./output:/home/user/app/output:rw
-      - ./agent-redact/eval/gold:/home/user/app/agent-redact/eval/gold:ro
-      - ./agent-redact/eval/outputs:/home/user/app/agent-redact/eval/outputs:rw
-      - ./agent-redact/eval/runs:/home/user/app/agent-redact/eval/runs:rw
+      - ./app_evals/gold:/home/user/app/app_evals/gold:ro
+      - ./app_evals/outputs:/home/user/app/app_evals/outputs:rw
+      - ./app_evals/runs:/home/user/app/app_evals/runs:rw
       - ${USERPROFILE}/.aws:/home/user/.aws:rw
     networks:
       redaction-net-llama:
@@ -874,6 +1083,36 @@ services:
       AGENT_LLAMA_MAX_TOKENS: ${AGENT_LLAMA_MAX_TOKENS:-32768}
       AGENT_VLM_MODEL: ${AGENT_VLM_MODEL:-unsloth/gemma-4-26B-A4B-it-GGUF}
 
+  agent-inkling2-mini:
+    <<: *agent-common
+    profiles: ["inkling2-mini"]
+    depends_on:
+      inkling2-mini_q4_gguf:
+        condition: service_healthy
+      redaction-app-llama:
+        condition: service_started
+    environment:
+      <<: *agent-env
+      AGENT_LLAMA_MODEL_ID: ${AGENT_LLAMA_MODEL_ID:-unsloth/Inkling-2-Mini-GGUF}
+      AGENT_LLAMA_CONTEXT_WINDOW: ${AGENT_LLAMA_CONTEXT_WINDOW:-32768}
+      AGENT_LLAMA_MAX_TOKENS: ${AGENT_LLAMA_MAX_TOKENS:-16384}
+      AGENT_VLM_MODEL: ${AGENT_VLM_MODEL:-unsloth/Inkling-2-Mini-GGUF}
+
+  agent-qwen4-35b:
+    <<: *agent-common
+    profiles: ["qwen4-35b"]
+    depends_on:
+      qwen4-35b_iq4xs_gguf:
+        condition: service_healthy
+      redaction-app-llama:
+        condition: service_started
+    environment:
+      <<: *agent-env
+      AGENT_LLAMA_MODEL_ID: ${AGENT_LLAMA_MODEL_ID:-unsloth/Qwen4-35B-A3B-GGUF}
+      AGENT_LLAMA_CONTEXT_WINDOW: ${AGENT_LLAMA_CONTEXT_WINDOW:-131072}
+      AGENT_LLAMA_MAX_TOKENS: ${AGENT_LLAMA_MAX_TOKENS:-65536}
+      AGENT_VLM_MODEL: ${AGENT_VLM_MODEL:-unsloth/Qwen4-35B-A3B-GGUF}
+
   agent-gemini:
     <<: *agent-common
     profiles: ["agent-gemini"]
@@ -929,4 +1168,8 @@ volumes:
   hf-hub-cache-qwen38-27b:
   hf-hub-cache-gemma4-31b:
   hf-hub-cache-gemma4-26b:
+  hf-llama-cache-inkling2-mini:
+  hf-hub-cache-inkling2-mini:
+  hf-llama-cache-qwen4-35b:
+  hf-hub-cache-qwen4-35b:
   agent-sessions:

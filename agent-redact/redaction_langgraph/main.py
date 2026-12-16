@@ -17,7 +17,7 @@ ensure_pi_config_env(_REPO_ROOT)
 
 # Must run before LangChain imports (OpenInference patch order).
 try:
-    from eval.arize_monitoring import setup_arize_ax_tracing  # noqa: E402
+    from app_evals.arize_monitoring import setup_arize_ax_tracing  # noqa: E402
 
     setup_arize_ax_tracing()
 except ImportError:
@@ -40,8 +40,7 @@ async def handler(request: dict):
         yield {"type": "error", "message": "prompt is required"}
         return
 
-    from eval.arize_monitoring import arize_session_context, langgraph_trace_config
-
+    from app_evals.arize_monitoring import arize_session_context, langgraph_trace_config
     from redaction_langgraph.graph import graph_recursion_limit
 
     graph, system_message = build_redaction_agent(session_hash)

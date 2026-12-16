@@ -1,0 +1,2 @@
+- Process page 1 only
+- Extract text only (no PII redaction pass)

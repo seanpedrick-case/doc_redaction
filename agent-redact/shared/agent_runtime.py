@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import sys
@@ -11,6 +12,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _SHARED_DIR = Path(__file__).resolve().parent
 _AGENT_REDACT_ROOT = _SHARED_DIR.parent
@@ -179,7 +182,7 @@ class PiAgentRuntime(AgentRuntime):
                     yield AgentStreamEvent(kind="status", text=str(event))
 
         try:
-            from eval.arize_monitoring import iter_pi_events_with_tracing
+            from app_evals.arize_monitoring import iter_pi_events_with_tracing
         except ImportError:
             yield from _mapped()
             return
@@ -241,7 +244,7 @@ def create_agent_runtime(session_hash: str | None = None) -> AgentRuntime:
     if orchestrator == "langgraph":
         # Must run before LangGraph/LangChain imports (OpenInference patch order).
         try:
-            from eval.arize_monitoring import setup_arize_ax_tracing
+            from app_evals.arize_monitoring import setup_arize_ax_tracing
 
             setup_arize_ax_tracing()
         except ImportError:
@@ -260,7 +263,7 @@ def create_agent_runtime(session_hash: str | None = None) -> AgentRuntime:
     # Pi: register Phoenix/AX exporter without LangChainInstrumentor; spans come
     # from iter_pi_events_with_tracing over the RPC event stream.
     try:
-        from eval.arize_monitoring import setup_arize_ax_tracing
+        from app_evals.arize_monitoring import setup_arize_ax_tracing
 
         setup_arize_ax_tracing(instrument_langchain=False)
     except ImportError:
@@ -282,6 +285,7 @@ def start_agent_prompt_event_worker(
             for event in runtime.prompt_events(prompt):
                 event_queue.put(event)
         except Exception as exc:
+            logger.exception("Agent turn failed: %s", exc)
             event_queue.put(
                 AgentStreamEvent(kind="error", text=str(exc), is_error=True)
             )

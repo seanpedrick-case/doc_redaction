@@ -15,8 +15,29 @@ from typing import Optional, Union
 
 logger = logging.getLogger(__name__)
 
+
+def _find_repo_root(start: Path, max_up: int = 8) -> Path:
+    """Find the app repo root from a starting file path.
+
+    Normally the parent of ``tools/``. If this module was imported from a stale
+    build artifact (e.g. ``build/lib/tools/secure_path_utils.py``), walk up until
+    a directory containing both ``pyproject.toml`` and ``tools/config.py`` is
+    found, so path validation never treats ``build/lib`` as the app repo.
+    """
+    candidate = start.resolve().parent.parent
+    for _ in range(max_up):
+        if (candidate / "pyproject.toml").is_file() and (
+            candidate / "tools" / "config.py"
+        ).is_file():
+            return candidate
+        if candidate.parent == candidate:
+            break
+        candidate = candidate.parent
+    return start.resolve().parent.parent
+
+
 # Repo root (parent of ``tools/``) for resolving relative IO paths.
-_REDACTION_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REDACTION_REPO_ROOT = _find_repo_root(Path(__file__))
 
 
 def sanitize_filename(filename: str, max_length: int = 255) -> str:
@@ -451,6 +472,43 @@ def redaction_allowed_io_roots() -> list[str]:
         roots.append(agent_workspace)
     roots.append(tempfile.gettempdir())
     return roots
+
+
+def validate_folder_within_allowed_roots(
+    path: Union[str, Path], extra_roots: Optional[Union[list, tuple]] = None
+) -> bool:
+    """
+    Validate that a folder path is contained within one of the trusted redaction IO
+    roots: the app repo root, INPUT_FOLDER, OUTPUT_FOLDER, AGENT_WORKSPACE_DIR, and
+    the system temp directory.
+
+    Output folders for CLI / agent / eval runs may live anywhere under the app repo
+    (e.g. ``app_evals/runs/...``), not only under OUTPUT_FOLDER — this matches
+    the writable-path rules of :func:`resolve_writable_io_path`.
+
+    Args:
+        path: The folder path to validate.
+        extra_roots: Optional additional trusted base directories to accept.
+
+    Returns:
+        True if the path is strictly contained within at least one trusted root.
+    """
+    # Strict containment (no test-pattern bypass): normpath + commonpath, like
+    # _is_under_allowed_io_root, so the system-temp root cannot whitelist everything.
+    candidate = os.path.normpath(os.path.abspath(str(path)))
+    roots = [str(root) for root in redaction_allowed_io_roots()]
+    if extra_roots:
+        roots.extend(str(root) for root in extra_roots)
+    for root in roots:
+        base = os.path.normpath(os.path.abspath(str(root)))
+        try:
+            common = os.path.commonpath([candidate, base])
+        except ValueError:
+            # Different drives (Windows) — cannot be contained
+            continue
+        if os.path.normcase(common) == os.path.normcase(base):
+            return True
+    return False
 
 
 def _candidate_abs_io_path(path: str) -> str:

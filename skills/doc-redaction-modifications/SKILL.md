@@ -1,6 +1,6 @@
 ---
 name: doc-redaction-modifications
-description: "Review and reapply: two-pass workflow — Pass 1 (OCR/CSV/text, default) then optional Pass 2 (VLM per page). Edit *_review_file.csv, preview, /review_apply, verify. Parallel page orchestration → doc-redact-page-review. Initial redaction → doc-redaction-app."
+description: "Review and reapply: two-pass workflow — Pass 1 (OCR/CSV/text, default) then Pass 2 (VLM per page, mandatory when triggered). Edit *_review_file.csv, preview, /review_apply, verify. Parallel page orchestration → doc-redact-page-review. Initial redaction → doc-redaction-app."
 version: 2.5.2
 author: repo-maintained
 license: AGPL-3.0-only
@@ -12,21 +12,21 @@ Repeatable **review → edit CSV → preview → `/review_apply` → download �
 
 Initial redaction only: [`../doc-redaction-app/SKILL.md`](../doc-redaction-app/SKILL.md).
 
-**Parallel page-range review (subagents):** [`../doc-redact-page-review/SKILL.md`](../doc-redact-page-review/SKILL.md) — one child per page for **Pass 1**, parent merges and applies once; **Pass 2** (optional VLM) runs after Pass 1 outputs exist.
+**Parallel page-range review (subagents):** [`../doc-redact-page-review/SKILL.md`](../doc-redact-page-review/SKILL.md) — one child per page for **Pass 1**, parent merges and applies once; **Pass 2** (VLM; mandatory on deterministic triggers) runs after Pass 1 outputs exist.
 
 ## Two-pass review model
 
-Review is split into a **fast, text-based first pass** (default) and an **optional visual second pass**. Do **not** run VLM on every page unless the user explicitly requests Pass 2 or you are re-checking specific flagged pages.
+Review is split into a **fast, text-based first pass** (default) and a **visual second pass** that is **mandatory when a deterministic trigger fires** (see § Pass 2). Do **not** run VLM on every page — but when the Pass 1 review CSV contains `CUSTOM_VLM_FACES` / `CUSTOM_VLM_SIGNATURE` rows or coverage lists `pages_flagged_for_vlm`, targeted Pass 2 on those pages is required, not optional.
 
-| | **Pass 1 — OCR / CSV / text (default)** | **Pass 2 — Visual VLM (optional)** |
+| | **Pass 1 — OCR / CSV / text (default)** | **Pass 2 — Visual VLM (mandatory when triggered)** |
 |---|----------------------------------------|-------------------------------------|
 | **Inputs** | `*_review_file.csv`, `*_ocr_output_*` (line), `*_ocr_results_with_words_*` (word), original PDF | Pass 1 outputs: merged CSV, `*_redacted.pdf`, preview/redaction overlay PNGs |
 | **Methods** | Row edits, word/line OCR alignment, regex/policy rules, overlap checks, PyMuPDF text extraction, local `preview_redaction_boxes` | OpenAI-compatible VLM (`/v1/chat/completions` + page PNG) |
 | **Cost / time** | Low — no image tokens | High — ~1–2 min/page on local VLMs; scales with page count |
-| **When** | Always — completes the first reviewed apply | User asks for visual QA; high-risk pages; Pass 1 text checks inconclusive |
+| **When** | Always — completes the first reviewed apply | User asks for visual QA; **mandatory** on `pages_flagged_for_vlm` or pages with `CUSTOM_VLM_FACES`/`CUSTOM_VLM_SIGNATURE` rows; otherwise targeted high-risk pages only |
 | **Apply** | **One** `/review_apply` after Pass 1 merge | Edit CSV from VLM findings → **one** more `/review_apply` if changes made |
 
-**Default workflow:** Pass 1 only → deliver. Run Pass 2 only when needed.
+**Default workflow:** Pass 1 → deliver, **plus mandatory targeted Pass 2** whenever a deterministic trigger fires (`pages_flagged_for_vlm` non-empty, or `CUSTOM_VLM_FACES`/`CUSTOM_VLM_SIGNATURE` rows in the review CSV). Pass 2 stays targeted — never full-document VLM unless the user asks.
 
 ## Endpoint semantics (do not get this wrong)
 
@@ -87,7 +87,7 @@ Use artefacts from the **same redaction run**. No VLM in this pass.
 10. **Coverage report (after apply)** — re-run with `redacted_pdf_path` for text-layer leak checks; optional `sample_pixels=true`.
 11. **Term search (optional)** — `POST /agent/word_level_ocr_text_search` or `word_level_ocr_text_search` to find policy phrases in word OCR and whether each hit is boxed.
 
-Pass 1 is **complete** when `pass_strict` is true (policy satisfied). **`pass_with_cleanup`** also requires no suspicious short rows. Run **Pass 2 VLM only on `pages_flagged_for_vlm`** (policy/visual risk — not `pages_needing_csv_cleanup` alone).
+Pass 1 is **complete** when `pass_strict` is true (policy satisfied). **`pass_with_cleanup`** also requires no suspicious short rows. **Pass 2 VLM is then mandatory on every page in `pages_flagged_for_vlm`** (policy/visual risk — not `pages_needing_csv_cleanup` alone) **and on every page whose review CSV rows include `CUSTOM_VLM_FACES` or `CUSTOM_VLM_SIGNATURE`** — do not treat Pass 1 as fully done until those pages have had a targeted VLM check.
 
 ### Automatic post-redaction QA (optional — main app)
 
@@ -121,7 +121,7 @@ python tools/verify_redaction_coverage.py merged_review_file.csv ocr_words.csv \
 |-------|---------|
 | `pass` / `pass_strict` | Policy satisfied: no uncovered terms, over-redactions, text leaks, or pixel failures |
 | `pass_with_cleanup` | Also no suspicious short OCR-fragment rows |
-| `pages_flagged_for_vlm` | Policy/visual failures → optional Pass 2 |
+| `pages_flagged_for_vlm` | Policy/visual failures → **mandatory** targeted Pass 2 |
 | `pages_needing_csv_cleanup` | Suspicious rows only → run prune step, not VLM |
 | `leak_likely_causes` (per page) | Why `text_layer_leaks` appeared — see troubleshooting table above |
 
@@ -199,21 +199,23 @@ Line CSV rows usually include **`page`**, **`line_number`**, **`text`**, and lin
 
 Prefer **word OCR for coordinates**, **line OCR for text context**.
 
-## Pass 2 — Optional visual VLM review
+## Pass 2 — Visual VLM review (mandatory on deterministic triggers)
 
 Run **after Pass 1** has produced reviewed outputs. Checks whether black boxes match policy on **rendered pages** — catches handwriting, stamps, and OCR misses.
 
-### When to run Pass 2
+### When to run Pass 2 — deterministic triggers are MANDATORY
 
+You **MUST run targeted Pass 2** on a page when ANY of these hold after Pass 1:
+
+- **`pages_flagged_for_vlm`** from the coverage report is non-empty and includes the page (policy/visual failures: `uncovered_terms`, text leaks, pixel failures — **not** pages that only have suspicious short OCR rows; use prune instead).
+- The Pass 1 review CSV contains **`CUSTOM_VLM_FACES`** or **`CUSTOM_VLM_SIGNATURE`** rows on the page — VLM-detected face/signature boxes are often slightly misplaced and `verify_coverage` may still count the page as a pass. Visually confirm the boxes cover the face/signature; never finish with these rows unchecked.
 - User explicitly requests visual / VLM check of all pages or a page range.
-- **`pages_flagged_for_vlm`** from coverage report after Pass 1 (preferred — targeted, not full doc). These are **policy/visual** failures only (`uncovered_terms`, text leaks, pixel failures) — **not** pages that only have suspicious short OCR rows (use prune instead).
 - Pass 1 text/coverage verification inconclusive on scanned pages (handwriting, stamps, OCR-blind ink).
 
-### When to skip Pass 2
+### When you may skip Pass 2
 
-- User did not ask for visual QA.
-- Large documents where full-page VLM would exhaust time/token budget — prefer Pass 1 + targeted Pass 2 on flagged pages only.
-- Pass 1 preview PNGs and text checks already sufficient.
+Only when **none** of the triggers above fired: no user request, `pages_flagged_for_vlm` empty, and no `CUSTOM_VLM_FACES`/`CUSTOM_VLM_SIGNATURE` rows. Never skip a page that has a VLM-entity row or is flagged for VLM.
+- Large documents: even then, stay **targeted** (flagged pages only) — full-document VLM risks exhausting time/token budget.
 
 ### Pass 2 inputs
 
@@ -285,7 +287,7 @@ Prefer **positional** args: `client.predict(handle_file(pdf), handle_file(csv), 
 
 Do not default to `/agent/apply_review_redactions` unless paths resolve **on the server** (see Fallbacks).
 
-**Apply cadence:** at most **one apply per pass** (Pass 1 apply, then optional Pass 2 apply after VLM edits). Do not apply per page.
+**Apply cadence:** at most **one apply per pass** (Pass 1 apply, then at most one more Pass 2 apply after VLM edits). Do not apply per page.
 
 ## Critical constraints
 
@@ -403,7 +405,7 @@ Watch **false positives**: geography/org as **PERSON**, bare job titles, OCR fra
 
 **Pass 1 (each page):** policy removals/additions; word OCR box alignment; line OCR context; false positives; signatures; **coverage report `pass_strict`**; **suspicious-row prune**; preview spot-check; merge; single apply; post-apply coverage report.
 
-**Pass 2 (optional, flagged pages only):** VLM on `pages_flagged_for_vlm`; conservative CSV patch; single re-apply; re-run coverage report.
+**Pass 2 (mandatory on triggers, flagged pages only):** VLM on `pages_flagged_for_vlm` and on pages with `CUSTOM_VLM_FACES`/`CUSTOM_VLM_SIGNATURE` rows; conservative CSV patch; single re-apply; re-run coverage report.
 
 ## When stuck
 

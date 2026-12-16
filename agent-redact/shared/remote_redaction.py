@@ -211,6 +211,15 @@ def call_doc_redact(
     if not pdf.is_file():
         raise FileNotFoundError(f"PDF not found: {pdf}")
 
+    # Benchmark runs set AGENT_PIN_* to force every /doc_redact call onto the
+    # requested OCR/PII method, regardless of what the agent passes.
+    pinned_ocr = (os.environ.get("AGENT_PIN_OCR_METHOD") or "").strip()
+    if pinned_ocr:
+        ocr_method = pinned_ocr
+    pinned_pii = (os.environ.get("AGENT_PIN_PII_METHOD") or "").strip()
+    if pinned_pii:
+        pii_method = pinned_pii
+
     predict_kwargs: dict[str, Any] = {
         "api_name": "/doc_redact",
         "document_file": handle_file(str(pdf)),

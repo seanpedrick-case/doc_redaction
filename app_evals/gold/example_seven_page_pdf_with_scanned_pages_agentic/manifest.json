@@ -1,0 +1,12 @@
+{
+  "case_id": "example_seven_page_pdf_with_scanned_pages_agentic",
+  "description": "Example Partnership-Agreement-Toolkit_0_0 file for evaluating redaction tasks.",
+  "input_pdf": "doc_redaction/example_data/Partnership-Agreement-Toolkit_0_0.pdf",
+  "ocr_method": "AWS Textract",
+  "pii_method": "AWS Comprehend",
+  "orchestrator": "AWS Agentcore Harness - Sonnet 5",
+  "model_name": "anthropic.claude-sonnet-5",
+  "notes": "Gold files produced from previous redaction runs and human review.",
+  "input_pdf_sha256": "0DB46A784D7AAAFB8D02ACF8686523DD376400117D07926A5DCB51CEB69E3236",
+  "instructions_sha256": "2FDA2FAE4C2B3011CE7F4330E87F46C49225A37AA33513A23640723F05DBB0C4"
+}

@@ -58,6 +58,15 @@ DEFAULT_PREVIEW_PAGE_LIMIT = 10
 REDACT_OUTPUT_DIR = "output_redact"
 REVIEW_OUTPUT_DIR = "review/output_review_final"
 
+# Sent when the harness ends a turn with stop_reason "tool_result" but no inline
+# tool call is pending (the model stopped instead of calling a tool / finish_task).
+_EMPTY_TOOL_RESULT_NUDGE = (
+    "The previous turn ended with a tool_result stop but no tool was called. "
+    "Continue the task now: call the next inline tool, or call `finish_task` with a "
+    "short summary and `final_files` once the workflow is complete. Do not end the "
+    "turn without a tool call."
+)
+
 
 class HarnessToolError(Exception):
     """Raised by tool handlers; the message is returned to the harness as an error result."""
@@ -75,6 +84,7 @@ class HarnessRunDefaults:
     handwrite_signature_checkbox: list[str] | None = None
     page_min: int = 0
     page_max: int = 0
+    pin_stack: bool = False
 
 
 @dataclass
@@ -513,6 +523,10 @@ class HarnessSession:
         out_dir = secure_path_join(self.session_dir, REDACT_OUTPUT_DIR)
         out_dir.mkdir(parents=True, exist_ok=True)
         d = self.defaults
+        if d.pin_stack:
+            # Benchmark CLI/env overrides hard-pin the stack: the agent's own
+            # ocr_method/pii_method args are ignored for redaction app calls.
+            args = {**args, "ocr_method": d.ocr_method, "pii_method": d.pii_method}
 
         def merged(key: str, base: list[str]) -> list[str] | None:
             extra = [str(x) for x in (args.get(key) or []) if str(x).strip()]
@@ -978,6 +992,38 @@ def _replace_section(text: str, start_marker: str, end_marker: str, new: str) ->
     return text[:start] + new + text[end:]
 
 
+def _harness_parameter_table(
+    *,
+    file_name: str,
+    input_path: str,
+    page_range: str,
+) -> str:
+    """Session values for the harness. Left column is labels, not ``{PLACEHOLDER}`` tokens."""
+    return "\n".join(
+        [
+            "| Parameter | Value |",
+            "|-------------|---------|",
+            f"| File | `{file_name}` |",
+            f"| Source path (session-relative) | `{input_path}` |",
+            "| Outputs | `doc_redact` writes `output_redact/`; `review_apply` writes `review/output_review_final/`; finals are the app Output files list |",
+            "| App API | inline tools (no Gradio URL) |",
+            f"| Page range | `{page_range}` |",
+            "| VLM | not available to this agent |",
+        ]
+    )
+
+
+def _replace_opening_parameter_table(text: str, table: str) -> str:
+    """Replace the Gradio example parameter table before ``{PLACEHOLDER}`` substitution."""
+    start = text.find("| Parameter | Value |")
+    if start == -1:
+        return text
+    end = text.find("\n---", start)
+    if end == -1:
+        return text
+    return text[:start] + table.rstrip() + "\n" + text[end:]
+
+
 def _strip_long_document_section(text: str) -> str:
     start = text.find("## Specific rules for long documents")
     if start == -1:
@@ -1031,12 +1077,23 @@ def build_harness_task_prompt(
         text = text.replace(obsolete, "")
     text = text.replace("- {REMOTE_BACKEND_GUIDANCE}\n", "")
     d = session.defaults
+    file_name = session.source_pdf.name
+    input_path = session.rel(session.source_pdf)
+    resolved_page_range = (page_range or "all").strip() or "all"
+    text = _replace_opening_parameter_table(
+        text,
+        _harness_parameter_table(
+            file_name=file_name,
+            input_path=input_path,
+            page_range=resolved_page_range,
+        ),
+    )
     replacements = {
-        "{FILE_NAME}": session.source_pdf.name,
-        "{INPUT_PATH}": session.rel(session.source_pdf),
+        "{FILE_NAME}": file_name,
+        "{INPUT_PATH}": input_path,
         "{OUTPUT_BASE}": "",
         "{GRADIO_URL}": "not used (inline tools)",
-        "{PAGE_RANGE}": (page_range or "all").strip() or "all",
+        "{PAGE_RANGE}": resolved_page_range,
         "{VLM_BASE_URL}": "N/A — no VLM endpoint for the agent",
         "{VLM_MODEL}": "N/A",
         "{DEFAULT_OCR_METHOD}": d.ocr_method,
@@ -1255,6 +1312,7 @@ def run_agentic_redaction(
     messages: list[dict[str, Any]] = [{"role": "user", "content": [{"text": prompt}]}]
     summary = ""
     sid = (eval_session_hash or session.run_id or "").strip()
+    empty_tool_result_stops = 0
     with harness_agent_turn_span(session_hash=sid, message=instructions) as turn_meta:
         for round_no in range(1, rounds + 1):
             if eval_recorder is not None:
@@ -1325,6 +1383,7 @@ def run_agentic_redaction(
             orphan = turn.pending_inline_calls(names)
             pending = turn.handoff_inline_calls(names)
             if pending:
+                empty_tool_result_stops = 0
                 activity.add(
                     f"Client inline dispatch: {', '.join(f'`{c.name}`' for c in pending)} "
                     f"(stop `{turn.stop_reason or 'unknown'}`)."
@@ -1349,6 +1408,23 @@ def run_agentic_redaction(
                     pending_tools=[c.name for c in pending],
                 )
             if not pending:
+                # A `tool_result` stop with no pending inline calls is spurious — the
+                # model ended the turn without calling a tool (e.g. never called
+                # `finish_task`). Nudge it to continue instead of ending the run;
+                # bounded so a model that keeps doing this still terminates.
+                if turn.stop_reason == "tool_result" and empty_tool_result_stops < 3:
+                    empty_tool_result_stops += 1
+                    activity.add(
+                        "Harness returned an empty `tool_result` turn; nudging to "
+                        "continue (call the next tool, or `finish_task` when done)."
+                    )
+                    messages = [
+                        {
+                            "role": "user",
+                            "content": [{"text": _EMPTY_TOOL_RESULT_NUDGE}],
+                        }
+                    ]
+                    continue
                 if turn.stop_reason and turn.stop_reason != "end_turn":
                     activity.add(f"Harness stopped: `{turn.stop_reason}`.")
                 break

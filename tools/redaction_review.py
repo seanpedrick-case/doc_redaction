@@ -44,6 +44,7 @@ from tools.config import (
     REVIEW_OVERLAY_MAX_FILE_BYTES,
     REVIEW_OVERLAY_MAX_PIXELS,
     TWO_PASS_REVIEW_PDF_LOW_MEMORY,
+    USE_GUI_BOX_COLOURS_FOR_OUTPUTS,
     USE_POLARS_FOR_REVIEW,
 )
 from tools.file_conversion import (
@@ -177,6 +178,21 @@ def _page_equals(series: pd.Series, page) -> pd.Series:
     if pd.isna(page_num):
         return pd.Series(False, index=series.index)
     return _coerce_page_series(series) == int(round(float(page_num)))
+
+
+def _coerce_select_cell_int(value, default=pd.NA):
+    """Coerce a Gradio table cell to a nullable int.
+
+    Dataframe values round-trip through the frontend as JSON, so a column with
+    any missing cell is rebuilt as float64: ``3`` arrives as ``3.0`` and a
+    missing cell as ``None``/``NaN``. ``int(None)`` and ``int(float("nan"))``
+    raise, so coerce via ``pd.to_numeric`` and fall back to ``default`` when
+    the cell is missing or non-numeric.
+    """
+    num = pd.to_numeric(value, errors="coerce")
+    if pd.isna(num):
+        return default
+    return int(round(float(num)))
 
 
 def _ensure_numeric_columns(
@@ -1384,10 +1400,20 @@ def create_annotation_objects_from_filtered_ocr_results_with_words(
         print("No new annotations to add.")
         updated_annotations_df = existing_annotations_df.copy()
     else:
-        # Assuming index relationship holds for fast lookup
+        # Assuming index relationship holds for fast lookup. The index column can
+        # arrive as float64 after the Gradio JSON round-trip (any missing cell in
+        # the column forces float64), so coerce to nullable int and drop rows
+        # that cannot be located in the base dataframe.
+        filtered_ocr_results_with_words_df = filtered_ocr_results_with_words_df.copy()
+        _ensure_numeric_columns(
+            filtered_ocr_results_with_words_df, ["index"], integer=True
+        )
+        filtered_ocr_results_with_words_df = filtered_ocr_results_with_words_df.loc[
+            filtered_ocr_results_with_words_df["index"].notna()
+        ]
         filtered_ocr_results_with_words_df.index = filtered_ocr_results_with_words_df[
             "index"
-        ]
+        ].astype("int64")
         new_annotations_df = ocr_results_with_words_df_base.loc[
             filtered_ocr_results_with_words_df.index
         ].copy()
@@ -1924,7 +1950,9 @@ def _ensure_page_image_dims_in_page_sizes_df(
 
 
 def _maybe_scale_pdf_points_boxes_to_pixels(
-    boxes_df: pd.DataFrame, page_size_row: pd.DataFrame
+    boxes_df: pd.DataFrame,
+    page_size_row: pd.DataFrame,
+    scale_mask: Optional[pd.Series] = None,
 ) -> pd.DataFrame:
     """
     If boxes appear to be in absolute PDF points (MediaBox space), scale them to image pixels
@@ -1936,6 +1964,15 @@ def _maybe_scale_pdf_points_boxes_to_pixels(
 
     This addresses cases where downstream state rebuilds (e.g. bulk exclude) can leave coords
     in point units for pages that were OCR'd / detected in PDF space.
+
+    Args:
+        scale_mask: optional boolean Series aligned to ``boxes_df.index``. Only rows where
+            the mask is True are eligible for the points->pixels scaling. Callers that have
+            just run ``multiply_coordinates_by_page_sizes`` should pass a mask marking the
+            rows that were already absolute (>1) *before* that multiplication: boxes freshly
+            converted from relative (0-1) to pixels must never be rescaled, otherwise on
+            high-DPI renders their pixel coords can fall within the MediaBox range and be
+            wrongly treated as points, inflating the displayed box.
     """
     if (
         boxes_df is None
@@ -1967,16 +2004,32 @@ def _maybe_scale_pdf_points_boxes_to_pixels(
         if coords.isnull().all().all():
             return boxes_df
 
-        # Determine if any row appears absolute (not relative)
-        any_relative = coords.le(1).any().any()
+        if scale_mask is not None:
+            try:
+                mask = pd.Series(scale_mask).reindex(boxes_df.index).fillna(False)
+                mask = mask.astype(bool)
+            except Exception:
+                mask = pd.Series(True, index=boxes_df.index)
+        else:
+            mask = pd.Series(True, index=boxes_df.index)
+        candidate_coords = coords.loc[mask.to_numpy()]
+        if candidate_coords.empty:
+            return boxes_df
+
+        # Determine if any eligible row appears absolute (not relative)
+        any_relative = candidate_coords.le(1).any().any()
         if any_relative:
             return boxes_df
 
         max_x = float(
-            pd.to_numeric(coords[["xmin", "xmax"]].max().max(), errors="coerce")
+            pd.to_numeric(
+                candidate_coords[["xmin", "xmax"]].max().max(), errors="coerce"
+            )
         )
         max_y = float(
-            pd.to_numeric(coords[["ymin", "ymax"]].max().max(), errors="coerce")
+            pd.to_numeric(
+                candidate_coords[["ymin", "ymax"]].max().max(), errors="coerce"
+            )
         )
         if not (np.isfinite(max_x) and np.isfinite(max_y)):
             return boxes_df
@@ -1986,10 +2039,12 @@ def _maybe_scale_pdf_points_boxes_to_pixels(
             sx = img_w / mb_w
             sy = img_h / mb_h
             out = boxes_df.copy()
-            out["xmin"] = pd.to_numeric(out["xmin"], errors="coerce") * sx
-            out["xmax"] = pd.to_numeric(out["xmax"], errors="coerce") * sx
-            out["ymin"] = pd.to_numeric(out["ymin"], errors="coerce") * sy
-            out["ymax"] = pd.to_numeric(out["ymax"], errors="coerce") * sy
+            # Full-column assignment (not .loc into the column) so pandas 3 does not
+            # raise when the coord column arrives as StringDtype; non-eligible rows
+            # keep their original values via where().
+            for col, factor in (("xmin", sx), ("xmax", sx), ("ymin", sy), ("ymax", sy)):
+                numeric = pd.to_numeric(out[col], errors="coerce")
+                out[col] = numeric.where(~mask, numeric * factor)
             return out
 
     except Exception:
@@ -2321,6 +2376,19 @@ def update_annotator_object_and_filter_df(
                     page_sizes_df["page"] == page_num_reported
                 ]
                 if not page_size_row.empty:
+                    # Mark rows that are already absolute (>1) BEFORE the multiplication:
+                    # only those can be PDF-point boxes. Rows freshly converted from
+                    # relative (0-1) to pixels below must not be rescaled by the
+                    # points heuristic, otherwise on high-DPI renders boxes near the
+                    # top-left of the page (pixel coords within MediaBox range) get
+                    # scaled a second time and display far too large.
+                    _coord_nums = current_page_annotations_df[
+                        ["xmin", "xmax", "ymin", "ymax"]
+                    ].apply(pd.to_numeric, errors="coerce")
+                    current_page_annotations_df = current_page_annotations_df.copy()
+                    current_page_annotations_df["_pts_scale_candidate"] = (
+                        _coord_nums.gt(1).any(axis=1)
+                    )
                     current_page_annotations_df = multiply_coordinates_by_page_sizes(
                         current_page_annotations_df,
                         page_size_row,
@@ -2332,8 +2400,15 @@ def update_annotator_object_and_filter_df(
                     # If coords are still absolute but in PDF points, scale them to pixels.
                     current_page_annotations_df = (
                         _maybe_scale_pdf_points_boxes_to_pixels(
-                            current_page_annotations_df, page_size_row
+                            current_page_annotations_df,
+                            page_size_row,
+                            scale_mask=current_page_annotations_df.get(
+                                "_pts_scale_candidate"
+                            ),
                         )
+                    )
+                    current_page_annotations_df = current_page_annotations_df.drop(
+                        columns=["_pts_scale_candidate"], errors="ignore"
                     )
             except Exception as e:
                 print(
@@ -3847,7 +3922,13 @@ def apply_redactions_to_review_df_and_files(
 
                         coords = [xmin, ymin, xmax, ymax]
 
-                        fill = img_annotation_box["color"]
+                        # Match the PDF output path: when USE_GUI_BOX_COLOURS_FOR_OUTPUTS
+                        # is False, every box is drawn with CUSTOM_BOX_COLOUR (manually
+                        # added boxes otherwise keep the annotator's default black).
+                        if USE_GUI_BOX_COLOURS_FOR_OUTPUTS:
+                            fill = img_annotation_box.get("color", CUSTOM_BOX_COLOUR)
+                        else:
+                            fill = CUSTOM_BOX_COLOUR
 
                         # Parse color: may be (r,g,b) tuple/list or string like "(128, 128, 128)" / "[128 128 128]"
                         if not isinstance(fill, tuple):
@@ -4807,19 +4888,24 @@ def df_select_callback_dataframe_row_ocr_with_words(
     df: pd.DataFrame, evt: gr.SelectData
 ):
 
-    row_value_page = int(evt.row_value[0])  # This is the page number value
-    row_value_line = int(evt.row_value[1])  # This is the label number value
-    row_value_text = evt.row_value[2]  # This is the text number value
+    # Cells can arrive as floats (float64 column after the Gradio JSON
+    # round-trip) or None/NaN for missing values; coerce safely.
+    row_value_page = _coerce_select_cell_int(evt.row_value[0])  # page number value
+    row_value_line = _coerce_select_cell_int(evt.row_value[1])  # line number value
+    row_value_text = evt.row_value[2]  # word text value
 
-    row_value_index = evt.row_value[3]  # This is the index value
+    row_value_index = _coerce_select_cell_int(evt.row_value[3])  # index value
 
     row_value_df = pd.DataFrame(
         data={
             "page": [row_value_page],
             "line": [row_value_line],
             "word_text": [row_value_text],
-            "index": row_value_index,
+            "index": [row_value_index],
         }
+    )
+    row_value_df = _ensure_numeric_columns(
+        row_value_df, ["page", "line", "index"], integer=True
     )
 
     return row_value_df, row_value_text
@@ -4827,7 +4913,7 @@ def df_select_callback_dataframe_row_ocr_with_words(
 
 def df_select_callback_dataframe_row(df: pd.DataFrame, evt: gr.SelectData):
 
-    row_value_page = int(evt.row_value[0])  # This is the page number value
+    row_value_page = _coerce_select_cell_int(evt.row_value[0])  # page number value
     row_value_label = evt.row_value[1]  # This is the label number value
     row_value_text = evt.row_value[2]  # This is the text number value
     row_value_id = evt.row_value[3]  # This is the text number value
@@ -4840,6 +4926,7 @@ def df_select_callback_dataframe_row(df: pd.DataFrame, evt: gr.SelectData):
             "id": [row_value_id],
         }
     )
+    row_value_df = _ensure_numeric_columns(row_value_df, ["page"], integer=True)
 
     return row_value_df, row_value_text
 
@@ -4869,7 +4956,9 @@ def df_select_callback_cost(df: pd.DataFrame, evt: gr.SelectData):
 
 def df_select_callback_ocr(df: pd.DataFrame, evt: gr.SelectData):
 
-    row_value_page = int(evt.row_value[0])  # This is the page_number value
+    # This feeds the gr.Number page component directly, so a missing page
+    # falls back to page 1 rather than pd.NA (which gr.Number cannot round).
+    row_value_page = _coerce_select_cell_int(evt.row_value[0], default=1)
     row_value_text = evt.row_value[1]  # This is the text contents
 
     row_value_df = pd.DataFrame(

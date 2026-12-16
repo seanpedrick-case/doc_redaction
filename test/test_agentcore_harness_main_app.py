@@ -484,6 +484,10 @@ def test_prompt_puts_user_requirements_last(sample_pdf, tmp_path):
     assert "- Keep job titles" in tail
     assert "source/sample.pdf" in prompt
     assert "{INPUT_PATH}" not in prompt
+    assert "| Source path (session-relative) | `source/sample.pdf` |" in prompt
+    assert "| File | `sample.pdf` |" in prompt
+    assert "Partnership-Agreement-Toolkit" not in prompt
+    assert "host.docker.internal" not in prompt
 
 
 def test_harness_token_usage_sums_metadata_events():
@@ -698,3 +702,33 @@ def test_ui_entities_follow_pii_method():
 
     assert ah.ui_entities_for_pii_method(AWS_PII_OPTION, ["L"], ["C"], ["M"]) == ["C"]
     assert ah.ui_entities_for_pii_method(LOCAL_PII_OPTION, ["L"], ["C"], ["M"]) == ["L"]
+
+
+def test_empty_tool_result_turn_is_nudged_not_fatal(sample_pdf, tmp_path):
+    """A stop_reason=tool_result turn with no pending tools must not end the run;
+    the loop sends a nudge message and continues to the next turn."""
+    session = _session(sample_pdf, tmp_path)
+    client = FakeHarnessClient(
+        [
+            _text_turn("I think we are done", stop="tool_result"),
+            _tool_turn(("t1", "finish_task", {"summary": "done", "final_files": []})),
+        ]
+    )
+    _run(session, client)
+    assert len(client.requests) == 2
+    nudge = client.requests[1]["messages"][0]["content"][0]["text"]
+    assert "finish_task" in nudge
+    assert session.finished
+
+
+def test_repeated_empty_tool_result_turns_stop_after_bounded_nudges(
+    sample_pdf, tmp_path
+):
+    """A model that keeps returning empty tool_result turns is nudged at most 3
+    times, then the run stops (initial turn + 3 nudges = 4 requests)."""
+    session = _session(sample_pdf, tmp_path)
+    empty = _text_turn("", stop="tool_result")
+    client = FakeHarnessClient([list(empty) for _ in range(10)])
+    _run(session, client)
+    assert len(client.requests) == 4
+    assert not session.finished

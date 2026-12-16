@@ -1,0 +1,3 @@
+# Partial scaffold from app.py example settings — tune after a blessed run.
+# Lines are regex patterns for verify_redaction_coverage (OCR word match).
+# No partial patterns yet — add regex lines after blessing.

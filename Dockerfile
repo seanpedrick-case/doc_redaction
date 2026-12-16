@@ -25,7 +25,7 @@ ARG INSTALL_GRADIO_MCP=False
 ENV INSTALL_GRADIO_MCP=${INSTALL_GRADIO_MCP}
 
 RUN if [ "$INSTALL_GRADIO_MCP" = "True" ]; then \
-    pip install --verbose --no-cache-dir --force-reinstall --target=/install "gradio[mcp]>=6.32.0,<7"; \
+    pip install --verbose --no-cache-dir --force-reinstall --target=/install "gradio[mcp]>=6.33.0,<7"; \
 fi
 
 # Optionally install PaddleOCR if the INSTALL_PADDLEOCR environment variable is set to True. Note that GPU-enabled PaddleOCR is unlikely to work in the same environment as a GPU-enabled version of PyTorch, so it is recommended to install PaddleOCR as a CPU-only version if you want to use GPU-enabled PyTorch.
@@ -75,6 +75,8 @@ RUN if [ "$INSTALL_VLM" = "True" ] && [ "$TORCH_GPU_ENABLED" = "False" ]; then \
     "accelerate>=1.15.0,<2" \
     "bitsandbytes>=0.50.2,<1" \
     "sentencepiece>=0.2.2,<1" \
+    "tiktoken>=0.11.0,<1" \
+    "xgrammar>=0.1.0,<1" \
     --extra-index-url https://download.pytorch.org/whl/cpu; \
 elif [ "$INSTALL_VLM" = "True" ] && [ "$TORCH_GPU_ENABLED" = "True" ]; then \
     pip install --verbose --no-cache-dir --target=/install \
@@ -85,8 +87,18 @@ elif [ "$INSTALL_VLM" = "True" ] && [ "$TORCH_GPU_ENABLED" = "True" ]; then \
         "transformers>=5.19.0,<6" \
         "accelerate>=1.15.0,<2" \
         "bitsandbytes>=0.50.2,<1" \
-        "sentencepiece>=0.2.2,<1" && \
+        "sentencepiece>=0.2.2,<1" \
+        "tiktoken>=0.11.0,<1" \
+        "xgrammar>=0.1.0,<1" && \
     pip install --verbose --no-cache-dir --target=/install "optimum>=2.3.0,<3"; \
+fi
+
+# Optionally install the GLiNER zero-shot PII detection package (SHOW_GLINER_PII_OPTIONS=True).
+ARG INSTALL_GLINER=False
+ENV INSTALL_GLINER=${INSTALL_GLINER}
+
+RUN if [ "$INSTALL_GLINER" = "True" ] || [ "$INSTALL_GLINER" = "true" ] || [ "$INSTALL_GLINER" = "1" ]; then \
+    pip install --verbose --no-cache-dir --target=/install "gliner>=0.2.21,<1"; \
 fi
 
 # ===================================================================

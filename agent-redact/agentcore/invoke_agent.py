@@ -114,7 +114,7 @@ async def invoke_redaction_agent(request: dict) -> AsyncIterator[dict]:
     """Stream LangGraph agent events for one user prompt (multi-turn per session_hash)."""
     # Must run before LangChain imports (OpenInference patch order).
     try:
-        from eval.arize_monitoring import setup_arize_ax_tracing
+        from app_evals.arize_monitoring import setup_arize_ax_tracing
 
         setup_arize_ax_tracing()
     except ImportError:
@@ -153,11 +153,6 @@ async def invoke_redaction_agent(request: dict) -> AsyncIterator[dict]:
             "message": f"Redaction backend for this turn: {backend_url}",
         }
 
-    from eval.arize_monitoring import (
-        agent_turn_span,
-        arize_session_context,
-        langgraph_trace_config,
-    )
     from redaction_langgraph.graph import build_redaction_agent, graph_recursion_limit
     from redaction_langgraph.llm_errors import (
         is_context_overflow_error,
@@ -169,6 +164,12 @@ async def invoke_redaction_agent(request: dict) -> AsyncIterator[dict]:
         set_aggressive_trim,
     )
     from redaction_langgraph.workflow_continue import build_tool_call_json_retry_prompt
+
+    from app_evals.arize_monitoring import (
+        agent_turn_span,
+        arize_session_context,
+        langgraph_trace_config,
+    )
 
     graph, system_message = build_redaction_agent(session_hash)
     prior = get_messages(session_hash)

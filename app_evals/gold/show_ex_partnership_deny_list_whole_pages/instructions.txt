@@ -1,0 +1,4 @@
+- Redact any instance of CUSTOM
+- Redact any instances of the term 'United States'
+- Redact any instances of the term 'Friendship City'
+- Redact entire pages: 2, 5

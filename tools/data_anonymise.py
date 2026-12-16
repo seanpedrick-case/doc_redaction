@@ -39,6 +39,8 @@ from tools.config import (
     DEFAULT_LANGUAGE,
     DO_INITIAL_TABULAR_DATA_CLEAN,
     FULL_COMPREHEND_ENTITY_LIST,
+    GLINER_DETERMINISTIC_ENTITIES,
+    GLINER_PII_OPTION,
     INFERENCE_SERVER_PII_OPTION,
     LLM_MAX_NEW_TOKENS,
     LLM_PII_LOCAL_MAX_CONCURRENT_REQUESTS,
@@ -1604,31 +1606,54 @@ def anonymise_script(
     else:
         in_allow_list_flat = list()
 
-    ### Language check - check if selected language packs exist
-    try:
-        if language != "en":
-            progress(0.1, desc=f"Loading spaCy model for {language}")
+    # In GLiNER mode the spaCy/Presidio analyser is only needed for the
+    # deterministic regex/rule entities (GLINER_DETERMINISTIC_ENTITIES)
+    _gliner_deterministic_selected = (
+        pii_identification_method == GLINER_PII_OPTION
+        and any(
+            str(e) in GLINER_DETERMINISTIC_ENTITIES
+            for e in (chosen_redact_entities or [])
+        )
+    )
+    if pii_identification_method == GLINER_PII_OPTION:
+        # GLiNER is zero-shot; register deny-list terms as extra GLiNER labels only
+        # when the spaCy analyser is not created (CUSTOM/CUSTOM_FUZZY then handle them)
+        from tools.gliner_engine import set_gliner_custom_terms
 
-        load_spacy_model(language)
+        if not _gliner_deterministic_selected:
+            set_gliner_custom_terms(in_deny_list)
+            nlp_analyser = None
+        else:
+            set_gliner_custom_terms([])
 
-    except Exception as e:
-        out_message = f"Error downloading language packs for {language}: {e}"
-        print(out_message)
-        raise Exception(out_message)
+    if pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected:
+        ### Language check - check if selected language packs exist
+        try:
+            if language != "en":
+                progress(0.1, desc=f"Loading spaCy model for {language}")
 
-    # Try updating the supported languages for the spacy analyser
-    try:
-        nlp_analyser = create_nlp_analyser(language, existing_nlp_analyser=nlp_analyser)
-        # Check list of nlp_analyser recognisers and languages
-        if language != "en":
-            gr.Info(
-                f"Language: {language} only supports the following entity detection: {str(nlp_analyser.registry.get_supported_entities(languages=[language]))}"
+            load_spacy_model(language)
+
+        except Exception as e:
+            out_message = f"Error downloading language packs for {language}: {e}"
+            print(out_message)
+            raise Exception(out_message)
+
+        # Try updating the supported languages for the spacy analyser
+        try:
+            nlp_analyser = create_nlp_analyser(
+                language, existing_nlp_analyser=nlp_analyser
             )
+            # Check list of nlp_analyser recognisers and languages
+            if language != "en":
+                gr.Info(
+                    f"Language: {language} only supports the following entity detection: {str(nlp_analyser.registry.get_supported_entities(languages=[language]))}"
+                )
 
-    except Exception as e:
-        out_message = f"Error creating nlp_analyser for {language}: {e}"
-        print(out_message)
-        raise Exception(out_message)
+        except Exception as e:
+            out_message = f"Error creating nlp_analyser for {language}: {e}"
+            print(out_message)
+            raise Exception(out_message)
 
     # Handle both list (new Dropdown format) and DataFrame (legacy)
     if isinstance(in_deny_list, list):
@@ -1648,7 +1673,9 @@ def anonymise_script(
         # Sort the strings in order from the longest string to the shortest
         in_deny_list = sorted(in_deny_list, key=len, reverse=True)
 
-    if in_deny_list:
+    if in_deny_list and (
+        pii_identification_method != GLINER_PII_OPTION or _gliner_deterministic_selected
+    ):
         nlp_analyser.registry.remove_recognizer("CUSTOM")
         new_custom_recogniser = custom_word_list_recogniser(in_deny_list)
         nlp_analyser.registry.add_recognizer(new_custom_recogniser)
@@ -1663,7 +1690,12 @@ def anonymise_script(
         nlp_analyser.registry.add_recognizer(new_custom_fuzzy_recogniser)
 
     # analyzer = nlp_analyser #AnalyzerEngine()
-    batch_analyzer = BatchAnalyzerEngine(analyzer_engine=nlp_analyser)
+    batch_analyzer = (
+        BatchAnalyzerEngine(analyzer_engine=nlp_analyser)
+        if pii_identification_method != GLINER_PII_OPTION
+        or _gliner_deterministic_selected
+        else None
+    )
     anonymizer = (
         AnonymizerEngine()
     )  # conflict_resolution=ConflictResolutionStrategy.MERGE_SIMILAR_OR_CONTAINED)
@@ -1731,6 +1763,97 @@ def anonymise_script(
             )
 
         for result in local_results:
+            if isinstance(result, tuple) and len(result) == 3 and result[2] is not None:
+                _, _, err = result
+                raise err
+            results_by_column[result.key] = result
+
+        # Convert the dictionary of results back to a list
+        analyzer_results = list(results_by_column.values())
+
+    # GLiNER zero-shot NER calls
+    elif pii_identification_method == GLINER_PII_OPTION:
+        from tools.gliner_engine import analyze_text_gliner, split_entities_for_gliner
+
+        allow_list_normalized = [
+            str(item).strip().lower() for item in (in_allow_list_flat or []) if item
+        ]
+
+        # Regex/rule-based entities (TITLES, STREETNAME, UKPOSTCODE) go through the
+        # deterministic spaCy/Presidio recognizers, not the NER model
+        gliner_entities, deterministic_entities = split_entities_for_gliner(
+            chosen_redact_entities
+        )
+        if deterministic_entities and batch_analyzer is None:
+            print(
+                "GLiNER method: no spaCy analyser available; running deterministic "
+                f"entities through GLiNER labels instead: {deterministic_entities}"
+            )
+            gliner_entities = gliner_entities + deterministic_entities
+            deterministic_entities = []
+
+        def _analyze_one_column_gliner(item):
+            column_name, texts = item
+            if not texts or (isinstance(texts, (list, tuple)) and len(texts) == 0):
+                return DictAnalyzerResult(
+                    key=column_name, value=texts, recognizer_results=[]
+                )
+            if not isinstance(texts, (list, tuple)):
+                texts = [texts]
+            try:
+                # Deterministic entities via spaCy/Presidio (per column, like Local)
+                det_results = [[] for _ in texts]
+                if deterministic_entities and batch_analyzer is not None:
+                    det_results = analyze_iterator_custom(
+                        batch_analyzer,
+                        texts=texts,
+                        language=language,
+                        list_length=len(texts),
+                        context=[column_name],
+                        entities=deterministic_entities,
+                        score_threshold=score_threshold,
+                        return_decision_process=True,
+                        allow_list=in_allow_list_flat,
+                    )
+
+                results = []
+                for text, det_cell_results in zip(texts, det_results):
+                    text_str = str(text) if text is not None else ""
+                    cell_results = list(det_cell_results or [])
+                    if gliner_entities:
+                        cell_results += analyze_text_gliner(
+                            text=text_str,
+                            entities=gliner_entities,
+                            score_threshold=score_threshold or None,
+                            language=language,
+                        )
+                    # Enforce allow list (case-insensitive), same as map_back_entity_results
+                    cell_results = [
+                        r
+                        for r in cell_results
+                        if text_str[r.start : r.end].strip().lower()
+                        not in allow_list_normalized
+                    ]
+                    results.append(cell_results)
+                return DictAnalyzerResult(
+                    key=column_name, value=texts, recognizer_results=results
+                )
+            except Exception as e:
+                return (column_name, None, e)
+
+        gliner_tasks = list(df_dict.items())
+        max_workers = min(MAX_WORKERS, len(gliner_tasks)) if gliner_tasks else 1
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            gliner_results = list(
+                progress.tqdm(
+                    executor.map(_analyze_one_column_gliner, gliner_tasks),
+                    total=len(gliner_tasks),
+                    desc="Analyzing text (GLiNER PII).",
+                    unit="columns",
+                )
+            )
+
+        for result in gliner_results:
             if isinstance(result, tuple) and len(result) == 3 and result[2] is not None:
                 _, _, err = result
                 raise err
