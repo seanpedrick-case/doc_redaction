@@ -142,3 +142,109 @@ def test_cli_fails_on_missing_extraction(tmp_path: Path):
         ]
     )
     assert code == 1
+
+
+def test_extract_lists_from_bash_curl_json_body():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "bash",
+                "args": {
+                    "command": (
+                        "curl -s -m 120 -X POST "
+                        "http://localhost:7861/agent/verify_redaction_coverage "
+                        "-H 'Content-Type: application/json' "
+                        '-d \'{"review_csv_path": "/x.csv", '
+                        '"must_redact": ["hyde", "lauren"], '
+                        '"must_not_redact": ["kornbluth"]}\' | tee coverage.json'
+                    )
+                },
+            }
+        ]
+    }
+    lists = extract_lists_from_tool_calls(payload)
+    assert [normalize_phrase(x) for x in lists["must_redact"]] == ["hyde", "lauren"]
+    assert [normalize_phrase(x) for x in lists["must_not_redact"]] == ["kornbluth"]
+
+
+def test_extract_lists_from_bash_cli_flags():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "bash",
+                "args": {
+                    "command": (
+                        "python tools/verify_redaction_coverage.py review.csv ocr.csv "
+                        "--must-redact 'hyde|lauren' --must-redact university "
+                        "--must-not-redact kornbluth"
+                    )
+                },
+            }
+        ]
+    }
+    lists = extract_lists_from_tool_calls(payload)
+    assert {normalize_phrase(x) for x in lists["must_redact"]} == {
+        "hyde",
+        "lauren",
+        "university",
+    }
+    assert [normalize_phrase(x) for x in lists["must_not_redact"]] == ["kornbluth"]
+
+
+def test_extract_lists_from_bash_doc_redact_deny_list():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "bash",
+                "args": {
+                    "command": (
+                        "curl -s -X POST http://localhost:7861/agent/redact_document "
+                        '-d \'{"document_file": "/x.pdf", "deny_list": ["Alice"]}\''
+                    )
+                },
+            }
+        ]
+    }
+    lists = extract_lists_from_tool_calls(payload)
+    assert lists["deny_list"] == ["Alice"]
+
+
+def test_extract_lists_ignores_non_policy_commands():
+    payload = {"tool_calls": [{"tool": "bash", "args": {"command": "ls -la; echo hi"}}]}
+    lists = extract_lists_from_tool_calls(payload)
+    assert lists == {"must_redact": [], "must_not_redact": [], "deny_list": []}
+
+
+def test_extract_lists_bash_malformed_json_no_crash():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "bash",
+                "args": {
+                    "command": (
+                        "curl -X POST http://x/agent/verify_redaction_coverage "
+                        "-d '{invalid'"
+                    )
+                },
+            }
+        ]
+    }
+    lists = extract_lists_from_tool_calls(payload)
+    assert lists["must_redact"] == []
+
+
+def test_extract_lists_bash_help_command_does_not_reset_last():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "verify_coverage",
+                "args": {"must_redact": ["Alice"], "must_not_redact": []},
+            },
+            {
+                "tool": "bash",
+                "args": {"command": "python tools/verify_redaction_coverage.py --help"},
+            },
+        ]
+    }
+    last = extract_lists_from_tool_calls(payload, aggregate="last")
+    assert last["must_redact"] == ["Alice"]

@@ -47,6 +47,15 @@ NEVER embed absolute host paths (e.g. C:\\Users\\...) or raw backslash strings (
 arguments — they break the server's tool-call JSON parsing. Use workspace-relative paths with
 forward slashes only, e.g. "redact/<doc>/output_review/agent_review_file.csv"."""
 
+_PEG_NATIVE_RETRY_PROMPT = """Your previous turn failed: the inference server could not parse your tool-call output (peg-native format error, HTTP 500).
+
+Retry with a SINGLE clean tool call:
+1. Emit exactly ONE tool call this turn — never two or more in the same turn
+2. Output the tool call alone, with NO text, thinking, or commentary before or after it
+3. Keep arguments small and flat (short strings, no huge pasted content)
+
+Then continue the workflow: verify_coverage until pass_strict, then review_apply once."""
+
 _IDENTICAL_ERROR_BREAKER_PROMPT = """STOP — you are stuck in a tool-error retry loop.
 
 Your last tool calls returned the same error repeatedly. Do NOT call that tool again with the same (or empty/nested) arguments.
@@ -69,6 +78,11 @@ Before any further tool call: write out the exact flat JSON you will use (inner 
 def build_tool_call_json_retry_prompt() -> str:
     """Nudge after llama.cpp / OpenAI-compatible tool-arg JSON parse failures."""
     return _TOOL_CALL_JSON_RETRY_PROMPT
+
+
+def build_peg_native_retry_prompt() -> str:
+    """Nudge after llama.cpp peg-native tool-call parse failures (HTTP 500)."""
+    return _PEG_NATIVE_RETRY_PROMPT
 
 
 def _parse_write_workspace_payload(output: str) -> dict[str, Any] | None:

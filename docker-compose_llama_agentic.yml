@@ -836,7 +836,7 @@ services:
       - "0.0"
       - --jinja
       - --chat-template-kwargs
-      - "{\"reasoning_effort\": \"high\"}"
+      - "{\"reasoning_effort\": \"low\"}"
       - --host
       - "0.0.0.0"
       - --port

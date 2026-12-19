@@ -85,6 +85,104 @@ def load_observed_tool_args(path: Path) -> dict[str, Any]:
     return data
 
 
+_POLICY_COMMAND_HINTS = ("verify_redaction_coverage", "doc_redact", "redact_document")
+
+
+def _scan_balanced_json(text: str, start: int) -> str | None:
+    """Return the balanced ``{...}`` block starting at ``text[start]``, else None."""
+    if start >= len(text) or text[start] != "{":
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+
+def _strip_matching_quotes(value: str) -> str:
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+        return text[1:-1]
+    return text
+
+
+def extract_lists_from_command(command: str) -> dict[str, Any]:
+    """
+    Pull policy lists from a shell command (Pi ``bash`` tool calls).
+
+    Pi agents invoke coverage/redaction through the shell rather than structured
+    tools, per the repo skills. Handles the two recorded forms:
+      - curl JSON bodies (``-d '{...}'`` / ``--data``) posted to
+        ``/agent/verify_redaction_coverage`` or doc_redact endpoints
+      - CLI flags ``--must-redact`` / ``--must-not-redact`` (repeatable) on
+        ``tools/verify_redaction_coverage.py``
+
+    Returns must_redact / must_not_redact / deny_list lists plus a ``kind`` hint
+    ("verify" | "doc_redact" | None).
+    """
+    result: dict[str, Any] = {
+        "must_redact": [],
+        "must_not_redact": [],
+        "deny_list": [],
+        "kind": None,
+    }
+    if not command or not any(hint in command for hint in _POLICY_COMMAND_HINTS):
+        return result
+    result["kind"] = (
+        "verify" if "verify_redaction_coverage" in command else "doc_redact"
+    )
+
+    # curl --data JSON request bodies.
+    for match in re.finditer(
+        r"(?<![\w-])(?:-d|--data(?:-raw|-binary)?|--json)(?![\w-])\s*['\"]?", command
+    ):
+        i = match.end()
+        while i < len(command) and command[i] in " \t":
+            i += 1
+        block = _scan_balanced_json(command, i)
+        if block is None:
+            continue
+        try:
+            body = json.loads(block)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(body, dict):
+            continue
+        result["must_redact"].extend(_as_str_list(body.get("must_redact")))
+        result["must_not_redact"].extend(_as_str_list(body.get("must_not_redact")))
+        result["deny_list"].extend(
+            _as_str_list(body.get("deny_list") or body.get("deny"))
+        )
+
+    # CLI inline flags (repeatable, optionally quoted).
+    for flag, key in (
+        ("--must-not-redact", "must_not_redact"),
+        ("--must-redact", "must_redact"),
+    ):
+        pattern = re.escape(flag) + r"(?![\w-])\s+('[^']*'|\"[^\"]*\"|\S+)"
+        for match in re.finditer(pattern, command):
+            value = _strip_matching_quotes(match.group(1))
+            result[key].extend(_as_str_list(value))
+    return result
+
+
 def extract_lists_from_tool_calls(
     payload: dict[str, Any],
     *,
@@ -93,9 +191,14 @@ def extract_lists_from_tool_calls(
     """
     Pull must_redact / must_not_redact / deny_list from recorded tool calls.
 
+    Structured app-tool calls (LangGraph) are read from ``args``; Pi ``bash``
+    calls are parsed for curl JSON bodies and CLI flags via
+    :func:`extract_lists_from_command`.
+
     ``aggregate``:
       - ``union`` — merge all matching tool calls (default)
-      - ``last`` — last verify_coverage (must_*) / last doc_redact (deny_list)
+      - ``last`` — last verify_coverage (must_*) / last doc_redact (deny_list);
+        shell commands only update ``last`` when they carry non-empty lists
     """
     calls = payload.get("tool_calls")
     if calls is None and any(
@@ -132,6 +235,30 @@ def extract_lists_from_tool_calls(
             d = _as_str_list(args.get("deny_list") or args.get("deny"))
             deny.extend(d)
             last_deny = d
+        else:
+            # Pi agents invoke coverage/redaction via shell commands (curl/CLI);
+            # parse policy lists out of the command text.
+            command = args.get("command")
+            if isinstance(command, str) and command:
+                extracted = extract_lists_from_command(command)
+                kind = extracted["kind"]
+                mr = extracted["must_redact"]
+                mn = extracted["must_not_redact"]
+                d = extracted["deny_list"]
+                if kind == "verify":
+                    must_redact.extend(mr)
+                    must_not.extend(mn)
+                    if mr or mn:
+                        last_must = mr
+                        last_must_not = mn
+                elif kind == "doc_redact":
+                    deny.extend(d)
+                    if d:
+                        last_deny = d
+                else:
+                    must_redact.extend(mr)
+                    must_not.extend(mn)
+                    deny.extend(d)
 
     if aggregate == "last":
         return {

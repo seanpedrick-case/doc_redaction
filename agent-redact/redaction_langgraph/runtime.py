@@ -32,6 +32,7 @@ from redaction_langgraph.graph import build_redaction_agent  # noqa: E402
 from redaction_langgraph.llm_errors import (  # noqa: E402
     is_context_overflow_error,
     is_malformed_tool_call_response_error,
+    is_peg_native_parse_error,
     is_tool_call_json_parse_error,
 )
 from redaction_langgraph.message_context import (  # noqa: E402
@@ -41,6 +42,7 @@ from redaction_langgraph.message_context import (  # noqa: E402
 )
 from redaction_langgraph.tools import reset_langgraph_tool_session_state  # noqa: E402
 from redaction_langgraph.workflow_continue import (  # noqa: E402
+    build_peg_native_retry_prompt,
     build_tool_call_json_retry_prompt,
     build_workflow_continue_prompt,
     clarification_requested,
@@ -361,6 +363,7 @@ class LangGraphAgentRuntime(AgentRuntime):
                         outputs_at_round_start = len(tool_outputs)
                         overflow_retried = False
                         tool_json_retried = False
+                        peg_native_retried = False
                         loop_break_requested = [False]
                         user_aborted = False
                         while True:
@@ -441,6 +444,31 @@ class LangGraphAgentRuntime(AgentRuntime):
                                     graph_messages.append(
                                         HumanMessage(
                                             content=build_tool_call_json_retry_prompt()
+                                        )
+                                    )
+                                    # Keep the nudge if a later overflow rollback runs.
+                                    round_messages_start = len(graph_messages)
+                                    chunks_at_round_start = len(assistant_chunks)
+                                    tools_at_round_start = set(tool_names_seen)
+                                    outputs_at_round_start = len(tool_outputs)
+                                    continue
+
+                                if (
+                                    not peg_native_retried
+                                    and is_peg_native_parse_error(exc)
+                                ):
+                                    peg_native_retried = True
+                                    _rollback_round()
+                                    yield AgentStreamEvent(
+                                        kind="status",
+                                        text=(
+                                            "Tool-call output failed the server's format "
+                                            "parse — retrying once with a single-call nudge…"
+                                        ),
+                                    )
+                                    graph_messages.append(
+                                        HumanMessage(
+                                            content=build_peg_native_retry_prompt()
                                         )
                                     )
                                     # Keep the nudge if a later overflow rollback runs.

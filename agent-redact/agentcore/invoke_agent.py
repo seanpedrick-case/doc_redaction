@@ -156,6 +156,7 @@ async def invoke_redaction_agent(request: dict) -> AsyncIterator[dict]:
     from redaction_langgraph.graph import build_redaction_agent, graph_recursion_limit
     from redaction_langgraph.llm_errors import (
         is_context_overflow_error,
+        is_peg_native_parse_error,
         is_tool_call_json_parse_error,
     )
     from redaction_langgraph.message_context import (
@@ -163,7 +164,10 @@ async def invoke_redaction_agent(request: dict) -> AsyncIterator[dict]:
         reset_trim_stats,
         set_aggressive_trim,
     )
-    from redaction_langgraph.workflow_continue import build_tool_call_json_retry_prompt
+    from redaction_langgraph.workflow_continue import (
+        build_peg_native_retry_prompt,
+        build_tool_call_json_retry_prompt,
+    )
 
     from app_evals.arize_monitoring import (
         agent_turn_span,
@@ -274,6 +278,23 @@ async def invoke_redaction_agent(request: dict) -> AsyncIterator[dict]:
                                 HumanMessage(
                                     content=build_tool_call_json_retry_prompt()
                                 ),
+                            ]
+                        }
+                        for item in _emit_stream(graph, retry_inputs):
+                            yield item
+                    elif is_peg_native_parse_error(exc):
+                        assistant_chunks.clear()
+                        yield {
+                            "type": "status",
+                            "message": (
+                                "Tool-call output failed the server's format parse — "
+                                "retrying once with a single-call nudge…"
+                            ),
+                        }
+                        retry_inputs = {
+                            "messages": [
+                                *(inputs.get("messages") or []),
+                                HumanMessage(content=build_peg_native_retry_prompt()),
                             ]
                         }
                         for item in _emit_stream(graph, retry_inputs):
