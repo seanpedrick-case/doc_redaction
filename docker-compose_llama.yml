@@ -14,6 +14,7 @@
 # docker compose -f docker-compose_llama.yml --profile gemma4-26b up -d
 # docker compose -f docker-compose_llama.yml --profile inkling2-mini up -d
 # docker compose -f docker-compose_llama.yml --profile qwen4-35b up -d
+# docker compose -f docker-compose_llama.yml --profile muse-glimmer-15 up -d
 
 # Recommended for 16gb VRAM systems
 # docker compose -f docker-compose_llama.yml --profile 9b up -d
@@ -701,9 +702,93 @@ services:
         aliases:
           - llama-inference
 
+  # Muse Glimmer 1.5 (Meta, 30B dense vision, 1M native context) UD-Q4_K_XL is 15.69 GB
+  # -> fits on 24GB VRAM (Unsloth recommends 17GB+ RAM/VRAM for the 4-bit; the BF16 mmproj
+  # adds ~3.8GB, so use the Q4_K_M mmproj (1.66GB, commented below) if VRAM is tight).
+  # Sampling per https://unsloth.ai/docs/models/muse-glimmer: temp 1.0, top-p 0.95, top-k 64.
+  # The embedded chat template defaults reasoning_effort to xhigh and has no enable_thinking
+  # switch (low/medium/high/xhigh only), so pin it to low here; raise it for harder tasks.
+  muse-glimmer-15_q4_gguf:
+    profiles: ["muse-glimmer-15"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13
+    command:
+      - -hf
+      - unsloth/Muse-Glimmer-1.5-30B-GGUF
+      - --hf-file
+      - Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf
+      - --mmproj-url
+      - https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf
+      # Lower-VRAM vision projector alternative (1.66GB vs ~3.8GB BF16):
+      # - --mmproj-url
+      # - https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
+      - --n-gpu-layers
+      - "-1"
+      - --ctx-size
+      - "32768" # Model natively supports 1M ctx; increase this for longer documents
+      - --fit
+      - "off"
+      - --temp
+      - "1.0"
+      - --top-k
+      - "64"
+      - --top-p
+      - "0.95"
+      - --min-p
+      - "0.0"
+      - --jinja
+      - --chat-template-kwargs
+      - "{\"reasoning_effort\": \"low\"}"
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - --no-warmup
+      - --seed
+      - "42"
+      - --image_min_tokens
+      - "300"
+      - --cache-type-k
+      - "q8_0"
+      - --cache-type-v
+      - "q8_0"
+      # DFlash-2 speculative-decoding drafter (1.88GB, works with every Muse Glimmer 1.5
+      # GGUF, ~24% draft acceptance per Unsloth). -hfd downloads it from HF into the
+      # hf-llama-cache volume on first start. The :quant suffix uses the distinctive
+      # dflash-... substring so it cannot match mmproj-...-Q4_K_M.gguf in the same repo.
+      - -hfd
+      - unsloth/Muse-Glimmer-1.5-30B-GGUF:dflash-Muse-Glimmer-1.5-30B-Q4_K_M
+      - --spec-type
+      - draft-dflash2
+      - --spec-draft-n-max
+      - "3"
+    ports:
+      - "8008:8080"
+    volumes:
+      - ./models:/models
+      - hf-llama-cache-muse-glimmer-15:/root/.cache/llama.cpp
+      - hf-hub-cache-muse-glimmer-15:/root/.cache/huggingface
+    pull_policy: always
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/v1/models >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 8
+      start_period: 1200s
+    networks:
+      redaction-net-llama:
+        aliases:
+          - llama-inference
+
   redaction-app-llama:
     <<: *redaction-app-env
-    profiles: ["35b_36", "27b_36", "27b_38", "35b", "27b", "9b", "gemma4-31b", "gemma4-26b", "gemma4-12b", "inkling2-mini", "qwen4-35b"]
+    profiles: ["35b_36", "27b_36", "27b_38", "35b", "27b", "9b", "gemma4-31b", "gemma4-26b", "gemma4-12b", "inkling2-mini", "qwen4-35b", "muse-glimmer-15"]
     image: redaction-app-main
     build:
       context: .              # Look in the current folder
@@ -741,6 +826,9 @@ services:
         condition: service_healthy
         required: false
       qwen4-35b_iq4xs_gguf:
+        condition: service_healthy
+        required: false
+      muse-glimmer-15_q4_gguf:
         condition: service_healthy
         required: false
     environment:
@@ -817,3 +905,5 @@ volumes:
   hf-hub-cache-inkling2-mini:
   hf-llama-cache-qwen4-35b:
   hf-hub-cache-qwen4-35b:
+  hf-llama-cache-muse-glimmer-15:
+  hf-hub-cache-muse-glimmer-15:
