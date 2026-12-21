@@ -793,7 +793,9 @@ def _score_deepeval_metric(
         }
 
     observed_tools: list[Any] = []
-    for call in tool_args.get("tool_calls") or []:
+    from compare_policy_lists import expand_pi_native_tool_calls
+
+    for call in expand_pi_native_tool_calls(tool_args.get("tool_calls") or []):
         if isinstance(call, dict):
             tname = str(call.get("tool") or call.get("name") or "").strip()
             if tname:
@@ -873,8 +875,10 @@ def _deterministic_tool_match(
     gold_case_dir: Path, tool_args: dict[str, Any]
 ) -> dict[str, Any]:
     expected = _load_expected_tool_names(gold_case_dir)
+    from compare_policy_lists import expand_pi_native_tool_calls
+
     observed: list[str] = []
-    for call in tool_args.get("tool_calls") or []:
+    for call in expand_pi_native_tool_calls(tool_args.get("tool_calls") or []):
         if isinstance(call, dict):
             name = str(call.get("tool") or call.get("name") or "").strip()
             if name:

@@ -32,7 +32,7 @@ def test_patch_requirements_pins_zerogpu_torch_and_drops_cuda_index(tmp_path: Pa
     requirements.write_text(
         "\n".join(
             [
-                "gradio==6.33.0",
+                "gradio==6.34.0",
                 "",
                 "# --- PyTorch (CUDA 12.8) ---",
                 "--extra-index-url https://download.pytorch.org/whl/cu128",
@@ -50,7 +50,7 @@ def test_patch_requirements_pins_zerogpu_torch_and_drops_cuda_index(tmp_path: Pa
     text = requirements.read_text(encoding="utf-8")
     assert f"torch=={HF_ZERO_GPU_TORCH}" in text
     assert f"torchvision=={HF_ZERO_GPU_TORCHVISION}" in text
-    assert "gradio==6.33.0" in text
+    assert "gradio==6.34.0" in text
 
 
 def test_patch_requirements_leaves_file_unchanged_if_torchvision_missing(

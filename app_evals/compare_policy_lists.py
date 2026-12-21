@@ -85,6 +85,238 @@ def load_observed_tool_args(path: Path) -> dict[str, Any]:
     return data
 
 
+_POLICY_COMMAND_HINTS = ("verify_redaction_coverage", "doc_redact", "redact_document")
+
+
+def _scan_balanced_json(text: str, start: int) -> str | None:
+    """Return the balanced ``{...}`` block starting at ``text[start]``, else None."""
+    if start >= len(text) or text[start] != "{":
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+
+def _strip_matching_quotes(value: str) -> str:
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+        return text[1:-1]
+    return text
+
+
+def extract_lists_from_command(command: str) -> dict[str, Any]:
+    """
+    Pull policy lists from a shell command (Pi ``bash`` tool calls).
+
+    Pi agents invoke coverage/redaction through the shell rather than structured
+    tools, per the repo skills. Handles the two recorded forms:
+      - curl JSON bodies (``-d '{...}'`` / ``--data``) posted to
+        ``/agent/verify_redaction_coverage`` or doc_redact endpoints
+      - CLI flags ``--must-redact`` / ``--must-not-redact`` (repeatable) on
+        ``tools/verify_redaction_coverage.py``
+
+    Returns must_redact / must_not_redact / deny_list lists plus a ``kind`` hint
+    ("verify" | "doc_redact" | None).
+    """
+    result: dict[str, Any] = {
+        "must_redact": [],
+        "must_not_redact": [],
+        "deny_list": [],
+        "kind": None,
+    }
+    if not command or not any(hint in command for hint in _POLICY_COMMAND_HINTS):
+        return result
+    result["kind"] = (
+        "verify" if "verify_redaction_coverage" in command else "doc_redact"
+    )
+
+    # curl --data JSON request bodies.
+    for match in re.finditer(
+        r"(?<![\w-])(?:-d|--data(?:-raw|-binary)?|--json)(?![\w-])\s*['\"]?", command
+    ):
+        i = match.end()
+        while i < len(command) and command[i] in " \t":
+            i += 1
+        block = _scan_balanced_json(command, i)
+        if block is None:
+            continue
+        try:
+            body = json.loads(block)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(body, dict):
+            continue
+        result["must_redact"].extend(_as_str_list(body.get("must_redact")))
+        result["must_not_redact"].extend(_as_str_list(body.get("must_not_redact")))
+        result["deny_list"].extend(
+            _as_str_list(body.get("deny_list") or body.get("deny"))
+        )
+
+    # CLI inline flags (repeatable, optionally quoted).
+    for flag, key in (
+        ("--must-not-redact", "must_not_redact"),
+        ("--must-redact", "must_redact"),
+    ):
+        pattern = re.escape(flag) + r"(?![\w-])\s+('[^']*'|\"[^\"]*\"|\S+)"
+        for match in re.finditer(pattern, command):
+            value = _strip_matching_quotes(match.group(1))
+            result[key].extend(_as_str_list(value))
+    return result
+
+
+# Redaction operations a Pi agent invokes indirectly through its native tools
+# (bash curl/CLI calls, or helper scripts it writes and then runs). Maps
+# operation-name hints found in command text or script content to the redaction
+# tool name that tool-correctness scoring expects.
+_PI_OPERATION_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("verify_coverage", ("verify_redaction_coverage", "verify_coverage")),
+    ("review_apply", ("apply_review_redactions", "review_apply")),
+    ("doc_redact", ("call_doc_redact", "doc_redact", "redact_document", "cli_redact")),
+    ("find_duplicate_pages", ("find_duplicate_pages",)),
+    ("find_duplicate_tabular", ("find_duplicate_tabular",)),
+    ("summarise_document", ("summarise_document", "pdf_summarise")),
+    ("combine_review_csvs", ("combine_review_csvs",)),
+    ("combine_review_pdfs", ("combine_review_pdfs",)),
+    ("word_level_ocr_text_search", ("word_level_ocr_text_search",)),
+    ("tabular_redact", ("tabular_redact",)),
+    ("redact_data", ("redact_data",)),
+    ("preview_boxes", ("preview_boxes",)),
+    ("agentic_redact", ("agentic_redact",)),
+    ("load_and_prepare_documents_or_data", ("load_and_prepare_documents_or_data",)),
+    (
+        "page_redaction_review_image",
+        ("page_redaction_review_image", "export_review_redaction_overlay"),
+    ),
+    (
+        "page_ocr_review_image",
+        ("page_ocr_review_image", "export_review_page_ocr_visualisation"),
+    ),
+)
+
+
+def _redaction_ops_in_text(text: str) -> list[str]:
+    """Redaction tool names whose operation hints appear in ``text``.
+
+    Hints match on word boundaries so names like ``DOC_REDACTION_GRADIO_URL``
+    don't false-positive as a ``doc_redact`` invocation.
+    """
+    lowered = (text or "").lower()
+    found: list[str] = []
+    for tool_name, hints in _PI_OPERATION_HINTS:
+        for hint in hints:
+            # Underscore-tolerant left boundary (matches run_doc_redact.py)
+            # but a word-character right boundary, so DOC_REDACTION_GRADIO_URL
+            # still doesn't false-positive as doc_redact.
+            if re.search(r"(?<![a-z0-9])" + re.escape(hint) + r"(?![\w])", lowered):
+                found.append(tool_name)
+                break
+    return found
+
+
+def expand_pi_native_tool_calls(calls: Any) -> list[dict[str, Any]]:
+    """Expand Pi native tool calls with the redaction tools they invoke.
+
+    Pi agents drive the redaction app through native ``bash``/``write``/``read``
+    calls (curl to ``/agent`` endpoints, ``cli_redact.py``, or helper scripts
+    they write and then run), so recorded tool names never match the redaction
+    tool names tool-correctness scoring expects. Returns the original calls
+    plus synthetic mapped calls (``mapped_from`` marks the native tool);
+    LangGraph-style recordings pass through unchanged. Policy-list extraction
+    keeps reading the original calls, so nothing double-counts there.
+    """
+    if not isinstance(calls, list):
+        return []
+    # Script content written earlier in the session, keyed by basename, so a
+    # `python run_initial.py` bash call can be correlated with what the script
+    # actually does (e.g. call_doc_redact, api_name="/review_apply").
+    written_scripts: dict[str, str] = {}
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        if str(call.get("tool") or call.get("name") or "").strip().lower() != "write":
+            continue
+        args = call.get("args")
+        if not isinstance(args, dict):
+            continue
+        path = str(args.get("path") or "").replace("\\", "/")
+        content = args.get("content")
+        if path and isinstance(content, str):
+            written_scripts[path.rsplit("/", 1)[-1]] = content
+
+    expanded: list[dict[str, Any]] = list(calls)
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        tool = str(call.get("tool") or call.get("name") or "").strip()
+        args = call.get("args")
+        args = args if isinstance(args, dict) else {}
+        native = tool.lower()
+        mapped: list[str] = []
+        if native == "bash":
+            command = str(args.get("command") or "")
+            if "<<" in command:
+                # Heredoc: the body is executed code (e.g. `python - << 'PY'`
+                # with httpx/curl calls inside), so scan the whole command.
+                mapped.extend(_redaction_ops_in_text(command))
+                if re.search(r"\bpython[\w.]*\s+-\s*<<", command, re.IGNORECASE):
+                    mapped.append("run_workspace_python_script")
+            else:
+                # Only execution segments count: `ls`/`sed`/`cat` of a tool
+                # script path is an existence check, not an invocation.
+                # Segments may carry env-var prefixes (KEY=value, export),
+                # `timeout N`, or absolute interpreter paths.
+                for segment in re.split(r";|&&|\|\||\||\n", command):
+                    seg = segment.strip()
+                    if not seg or "--help" in seg:
+                        continue
+                    if not re.match(
+                        r"^(?:(?:export\s+)?[\w]+=\S*\s+)*(?:timeout\s+\d+\s+)?"
+                        r"(?:\S*[/\\])?(?:python[\w.]*|py|curl)\b",
+                        seg,
+                        re.IGNORECASE,
+                    ):
+                        continue
+                    mapped.extend(_redaction_ops_in_text(seg))
+                    for fname, content in written_scripts.items():
+                        if re.search(
+                            r"(?<![\w.-])" + re.escape(fname) + r"(?![\w])", seg
+                        ):
+                            mapped.extend(_redaction_ops_in_text(content))
+                    if re.search(r"\bpython[\w.]*\s+\S+\.py\b", seg, re.IGNORECASE):
+                        mapped.append("run_workspace_python_script")
+            if not mapped and re.search(r"(^|[\s;&|])(ls|dir|find)(\s|$)", command):
+                mapped.append("list_workspace_files")
+        elif native == "write":
+            mapped.append("write_workspace_text")
+        elif native == "read":
+            path = str(args.get("path") or "").replace("\\", "/")
+            if ".pi/skills/" not in path and not path.endswith("SKILL.md"):
+                mapped.append("read_workspace_text")
+        for name in dict.fromkeys(mapped):
+            if name and name != tool:
+                expanded.append({"tool": name, "args": args, "mapped_from": tool})
+    return expanded
+
+
 def extract_lists_from_tool_calls(
     payload: dict[str, Any],
     *,
@@ -93,9 +325,14 @@ def extract_lists_from_tool_calls(
     """
     Pull must_redact / must_not_redact / deny_list from recorded tool calls.
 
+    Structured app-tool calls (LangGraph) are read from ``args``; Pi ``bash``
+    calls are parsed for curl JSON bodies and CLI flags via
+    :func:`extract_lists_from_command`.
+
     ``aggregate``:
       - ``union`` — merge all matching tool calls (default)
-      - ``last`` — last verify_coverage (must_*) / last doc_redact (deny_list)
+      - ``last`` — last verify_coverage (must_*) / last doc_redact (deny_list);
+        shell commands only update ``last`` when they carry non-empty lists
     """
     calls = payload.get("tool_calls")
     if calls is None and any(
@@ -132,6 +369,30 @@ def extract_lists_from_tool_calls(
             d = _as_str_list(args.get("deny_list") or args.get("deny"))
             deny.extend(d)
             last_deny = d
+        else:
+            # Pi agents invoke coverage/redaction via shell commands (curl/CLI);
+            # parse policy lists out of the command text.
+            command = args.get("command")
+            if isinstance(command, str) and command:
+                extracted = extract_lists_from_command(command)
+                kind = extracted["kind"]
+                mr = extracted["must_redact"]
+                mn = extracted["must_not_redact"]
+                d = extracted["deny_list"]
+                if kind == "verify":
+                    must_redact.extend(mr)
+                    must_not.extend(mn)
+                    if mr or mn:
+                        last_must = mr
+                        last_must_not = mn
+                elif kind == "doc_redact":
+                    deny.extend(d)
+                    if d:
+                        last_deny = d
+                else:
+                    must_redact.extend(mr)
+                    must_not.extend(mn)
+                    deny.extend(d)
 
     if aggregate == "last":
         return {
