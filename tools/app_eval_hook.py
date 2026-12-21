@@ -178,12 +178,38 @@ def run_cli_app_eval_if_requested(args: Any) -> None:
     try:
         if str(_EVAL_DIR) not in sys.path:
             sys.path.insert(0, str(_EVAL_DIR))
-        from derive_app_eval_instructions import AppEvalRedactionSettings
+        from derive_app_eval_instructions import (
+            AppEvalRedactionSettings,
+            resolve_chosen_ocr_model,
+            resolve_pii_llm_model,
+        )
         from post_run_app_eval import write_app_post_run_eval
 
         entities = getattr(args, "redact_entities", None) or []
         if isinstance(entities, str):
             entities = [e.strip() for e in entities.split(",") if e.strip()]
+        pii_method = str(getattr(args, "pii_detector", "") or "")
+        ocr_engine = str(getattr(args, "chosen_local_ocr_model", None) or "")
+        # Record the model actually in use. argparse defaults (e.g.
+        # CLOUD_VLM_MODEL_CHOICE) fill every model arg, so only pass a model arg
+        # through as the run's model when the selected route actually uses one;
+        # the resolvers return "" (or the route's config default) otherwise.
+        pii_key = pii_method.strip().casefold()
+        if "inference server" in pii_key or "inference-server" in pii_key:
+            pii_model_arg = str(getattr(args, "inference_server_pii_model", None) or "")
+        elif "transformers" in pii_key:
+            pii_model_arg = ""
+        elif "llm" in pii_key:
+            pii_model_arg = str(getattr(args, "llm_model_choice", None) or "")
+        else:
+            pii_model_arg = ""
+        engine_key = ocr_engine.strip().casefold()
+        if "inference-server" in engine_key or "inference server" in engine_key:
+            ocr_model_arg = str(getattr(args, "inference_server_vlm_model", None) or "")
+        elif "vlm" in engine_key:
+            ocr_model_arg = str(getattr(args, "vlm_model_choice", None) or "")
+        else:
+            ocr_model_arg = ""
         settings = AppEvalRedactionSettings(
             chosen_redact_entities=list(entities),
             chosen_redact_comprehend_entities=list(
@@ -193,7 +219,10 @@ def run_cli_app_eval_if_requested(args: Any) -> None:
             deny_list=_load_list_file(getattr(args, "deny_list_file", None)),
             allow_list=_load_list_file(getattr(args, "allow_list_file", None)),
             text_extraction_method=str(getattr(args, "ocr_method", "") or ""),
-            pii_identification_method=str(getattr(args, "pii_detector", "") or ""),
+            pii_identification_method=pii_method,
+            pii_llm_model=resolve_pii_llm_model(pii_method, pii_model_arg),
+            chosen_local_ocr_model=ocr_engine,
+            chosen_ocr_model=resolve_chosen_ocr_model(ocr_engine, ocr_model_arg),
             page_min=int(getattr(args, "page_min", 0) or 0),
             page_max=int(getattr(args, "page_max", 0) or 0),
             text_extraction_only=bool(getattr(args, "text_extraction_only", False)),

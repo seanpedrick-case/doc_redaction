@@ -239,3 +239,298 @@ def test_pii_override_applies_for_normal_redacting_case() -> None:
         BenchmarkStackOverrides(pii_identification_method="AWS Comprehend"),
     )
     assert out.pii_identification_method == "AWS Comprehend"
+
+
+def test_overrides_from_argv_no_flags_returns_none() -> None:
+    out = overrides_from_argv(
+        ocr_method=None,
+        pii_method=None,
+        chosen_local_ocr_model=None,
+        app_config_path=None,
+    )
+    assert out is None
+
+
+def test_overrides_from_argv_overwrite_ocr_opt_out_only() -> None:
+    out = overrides_from_argv(
+        ocr_method=None,
+        pii_method=None,
+        chosen_local_ocr_model=None,
+        app_config_path=None,
+        overwrite_existing_ocr_results=False,
+    )
+    assert out is not None
+    assert out.overwrite_existing_ocr_results is False
+
+
+def test_overrides_from_argv_overwrite_ocr_preserved_with_other_flags() -> None:
+    out = overrides_from_argv(
+        ocr_method="Local OCR model - PDFs without selectable text",
+        pii_method="Local",
+        chosen_local_ocr_model="hybrid-paddle-inference-server",
+        app_config_path=None,
+        overwrite_existing_ocr_results=False,
+    )
+    assert out is not None
+    assert out.overwrite_existing_ocr_results is False
+    assert out.chosen_local_ocr_model == "hybrid-paddle-inference-server"
+
+
+def test_overrides_from_argv_overwrite_ocr_default_unspecified() -> None:
+    out = overrides_from_argv(
+        ocr_method="Local OCR model - PDFs without selectable text",
+        pii_method="Local",
+        chosen_local_ocr_model="paddle",
+        app_config_path=None,
+    )
+    assert out is not None
+    assert out.overwrite_existing_ocr_results is None
+
+
+# --- LLM-dependent case skip logic -------------------------------------------
+
+import types  # noqa: E402
+
+import pytest  # noqa: E402
+from benchmark_stack import _is_llm_pii_route, llm_pii_skip_reason  # noqa: E402
+
+
+def _pii_settings(method: str, model: str = "") -> AppEvalRedactionSettings:
+    return AppEvalRedactionSettings(
+        pii_identification_method=method, pii_llm_model=model
+    )
+
+
+def test_llm_route_detection() -> None:
+    assert _is_llm_pii_route("Local transformers LLM")
+    assert _is_llm_pii_route("LLM (AWS Bedrock)")
+    assert _is_llm_pii_route("Inference server LLM")
+    assert not _is_llm_pii_route("Local")
+    assert not _is_llm_pii_route("GLiNER (local)")
+    assert not _is_llm_pii_route("AWS Comprehend")
+    assert not _is_llm_pii_route("Only extract text (no redaction)")
+    assert not _is_llm_pii_route("")
+
+
+def test_skip_when_llm_case_forced_to_local() -> None:
+    reason = llm_pii_skip_reason(
+        _pii_settings("Local transformers LLM"), _pii_settings("Local")
+    )
+    assert reason is not None
+    assert "non-LLM" in reason
+
+
+def test_skip_when_llm_case_forced_to_gliner() -> None:
+    reason = llm_pii_skip_reason(
+        _pii_settings("Local transformers LLM"), _pii_settings("GLiNER (local)")
+    )
+    assert reason is not None
+    assert "non-LLM" in reason
+
+
+def test_no_skip_when_llm_case_runs_with_llm_method_and_model() -> None:
+    assert (
+        llm_pii_skip_reason(
+            _pii_settings("Local transformers LLM"),
+            _pii_settings("Local transformers LLM", "my-local-model"),
+        )
+        is None
+    )
+
+
+def test_skip_when_llm_method_has_no_resolvable_model(monkeypatch) -> None:
+    import derive_app_eval_instructions as dae
+
+    monkeypatch.setattr(dae, "resolve_pii_llm_model", lambda method, explicit: "")
+    reason = llm_pii_skip_reason(
+        _pii_settings("Local transformers LLM"), _pii_settings("Local transformers LLM")
+    )
+    assert reason is not None
+    assert "no LLM model" in reason
+
+
+def test_no_skip_for_non_llm_native_cases() -> None:
+    assert llm_pii_skip_reason(_pii_settings("Local"), _pii_settings("Local")) is None
+    assert (
+        llm_pii_skip_reason(
+            _pii_settings("Local"), _pii_settings("LLM (AWS Bedrock)", "m")
+        )
+        is None
+    )
+    assert (
+        llm_pii_skip_reason(_pii_settings("GLiNER (local)"), _pii_settings("Local"))
+        is None
+    )
+
+
+def test_run_main_surface_skips_llm_native_case_forced_to_local(
+    monkeypatch, tmp_path
+) -> None:
+    import run_benchmark_suite as rbs
+
+    repo = Path(__file__).resolve().parents[1]
+    case_dir = repo / "app_evals" / "gold" / "difficult_ocr_professor_email_llm_pii"
+    if not case_dir.is_dir():
+        pytest.skip("gold case not present")
+    calls: list = []
+    fake_cli = types.ModuleType("cli_redact")
+    fake_cli.main = lambda **kwargs: calls.append(kwargs)
+    monkeypatch.setitem(sys.modules, "cli_redact", fake_cli)
+
+    rec = rbs._run_main_surface(
+        case_dir,
+        "test_suite",
+        tmp_path,
+        overrides=BenchmarkStackOverrides(pii_identification_method="Local"),
+        repeat_index=1,
+    )
+    assert rec["skipped"] is True
+    assert "LLM PII" in rec["message"]
+    assert calls == []  # redaction never invoked
+
+
+def test_run_main_surface_runs_llm_case_when_model_resolvable(
+    monkeypatch, tmp_path
+) -> None:
+    import derive_app_eval_instructions as dae
+    import run_benchmark_suite as rbs
+
+    repo = Path(__file__).resolve().parents[1]
+    case_dir = repo / "app_evals" / "gold" / "difficult_ocr_professor_email_llm_pii"
+    if not case_dir.is_dir():
+        pytest.skip("gold case not present")
+    monkeypatch.setattr(
+        dae, "resolve_pii_llm_model", lambda method, explicit: "test-model"
+    )
+    calls: list = []
+    fake_cli = types.ModuleType("cli_redact")
+    fake_cli.main = lambda **kwargs: calls.append(kwargs)
+    monkeypatch.setitem(sys.modules, "cli_redact", fake_cli)
+
+    rec = rbs._run_main_surface(case_dir, "test_suite", tmp_path, repeat_index=1)
+    assert rec["skipped"] is False
+    assert len(calls) == 1
+    assert calls[0]["direct_mode_args"]["pii_detector"] == "Local transformers LLM"
+
+
+def test_skip_when_resolved_model_is_literal_none(monkeypatch) -> None:
+    """Config files use the literal string 'None' for unset model choices."""
+    import derive_app_eval_instructions as dae
+
+    monkeypatch.setattr(dae, "resolve_pii_llm_model", lambda method, explicit: "None")
+    reason = llm_pii_skip_reason(
+        _pii_settings("Local transformers LLM"), _pii_settings("Local transformers LLM")
+    )
+    assert reason is not None
+    assert "no LLM model" in reason
+
+
+def _model_only_overrides(**kwargs) -> BenchmarkStackOverrides:
+    """Overrides for --pii-llm-model <model> --llm-base-url <url> (model-only mode)."""
+    defaults = {
+        "pii_identification_method": "Local",
+        "pii_llm_model": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+        "pii_method_explicit": True,
+        "pii_llm_model_explicit": True,
+        "llm_base_url": "http://localhost:8008/v1",
+    }
+    defaults.update(kwargs)
+    return BenchmarkStackOverrides(**defaults)
+
+
+def test_model_only_flag_auto_routes_llm_case_to_inference_server() -> None:
+    """--pii-llm-model + --llm-base-url implies the inference-server PII route for
+    LLM-native cases, even when the suite-wide --pii-method is explicitly non-LLM."""
+    effective = apply_benchmark_overrides(
+        _pii_settings("Local transformers LLM"), _model_only_overrides()
+    )
+    assert effective.pii_identification_method == "Local inference server"
+    assert effective.pii_llm_model == "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+
+
+def test_model_only_flag_without_base_url_keeps_native_method() -> None:
+    effective = apply_benchmark_overrides(
+        _pii_settings("Local transformers LLM"),
+        _model_only_overrides(llm_base_url=None),
+    )
+    assert effective.pii_identification_method == "Local transformers LLM"
+    assert effective.pii_llm_model == "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+
+
+def test_model_only_flag_without_any_method_override() -> None:
+    """No --pii-method at all: the model flag still implies the LLM route."""
+    effective = apply_benchmark_overrides(
+        _pii_settings("Local transformers LLM"),
+        _model_only_overrides(
+            pii_identification_method=None, pii_method_explicit=False
+        ),
+    )
+    assert effective.pii_identification_method == "Local inference server"
+
+
+def test_model_only_flag_explicit_llm_method_wins() -> None:
+    effective = apply_benchmark_overrides(
+        _pii_settings("Local transformers LLM"),
+        _model_only_overrides(pii_identification_method="LLM (AWS Bedrock)"),
+    )
+    assert effective.pii_identification_method == "LLM (AWS Bedrock)"
+    assert effective.pii_llm_model == "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+
+
+def test_model_only_flag_requires_explicit_model() -> None:
+    """An env-defaulted (non-explicit) model must not trigger the auto-route."""
+    effective = apply_benchmark_overrides(
+        _pii_settings("Local transformers LLM"),
+        _model_only_overrides(pii_llm_model_explicit=False),
+    )
+    assert effective.pii_identification_method == "Local"
+
+
+def test_model_only_flag_leaves_non_llm_native_cases_alone() -> None:
+    effective = apply_benchmark_overrides(
+        _pii_settings("Local"), _model_only_overrides()
+    )
+    assert effective.pii_identification_method == "Local"
+    effective = apply_benchmark_overrides(
+        _pii_settings("GLiNER (local)"), _model_only_overrides()
+    )
+    assert effective.pii_identification_method == "Local"
+
+
+def test_model_only_flag_skipped_for_text_extraction_only_case() -> None:
+    settings = AppEvalRedactionSettings(
+        pii_identification_method="Local transformers LLM",
+        text_extraction_only=True,
+    )
+    effective = apply_benchmark_overrides(settings, _model_only_overrides())
+    assert effective.pii_identification_method == "Local transformers LLM"
+
+
+def test_run_main_surface_model_only_flag_runs_llm_case_on_inference_server(
+    monkeypatch, tmp_path
+) -> None:
+    """Wiring: model-only overrides run the LLM-native gold case via the
+    inference-server PII route with the requested model in the direct args."""
+    import run_benchmark_suite as rbs
+
+    repo = Path(__file__).resolve().parents[1]
+    case_dir = repo / "app_evals" / "gold" / "difficult_ocr_professor_email_llm_pii"
+    if not case_dir.is_dir():
+        pytest.skip("gold case not present")
+    calls: list = []
+    fake_cli = types.ModuleType("cli_redact")
+    fake_cli.main = lambda **kwargs: calls.append(kwargs)
+    monkeypatch.setitem(sys.modules, "cli_redact", fake_cli)
+
+    rec = rbs._run_main_surface(
+        case_dir,
+        "test_suite",
+        tmp_path,
+        overrides=_model_only_overrides(),
+        repeat_index=1,
+    )
+    assert rec["skipped"] is False
+    assert len(calls) == 1
+    direct = calls[0]["direct_mode_args"]
+    assert direct["pii_detector"] == "Local inference server"
+    assert direct["inference_server_pii_model"] == "unsloth/Muse-Glimmer-1.5-30B-GGUF"

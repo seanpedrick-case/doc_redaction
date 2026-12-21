@@ -17,6 +17,13 @@ class BenchmarkStackOverrides:
     chosen_local_ocr_model: str | None = None
     chosen_ocr_model: str | None = None
     app_config_path: str | None = None
+    # None = benchmark default (re-run OCR); False = reuse cached OCR results.
+    overwrite_existing_ocr_results: bool | None = None
+    # True when the user typed the flag explicitly (vs. parser/env defaults).
+    pii_method_explicit: bool = False
+    pii_llm_model_explicit: bool = False
+    # --llm-base-url value: an inference-server endpoint is configured for the run.
+    llm_base_url: str | None = None
 
 
 def _local_ocr_text_extract_option() -> str:
@@ -55,8 +62,32 @@ def apply_benchmark_overrides(
     patch: dict[str, str] = {}
     if overrides.text_extraction_method:
         patch["text_extraction_method"] = overrides.text_extraction_method.strip()
-    if overrides.pii_identification_method and not _no_redaction_requested(settings):
-        patch["pii_identification_method"] = overrides.pii_identification_method.strip()
+    if not _no_redaction_requested(settings):
+        native_method = (settings.pii_identification_method or "").strip()
+        method = (overrides.pii_identification_method or "").strip()
+        if (
+            overrides.pii_llm_model_explicit
+            and (overrides.pii_llm_model or "").strip()
+            and _is_llm_pii_route(native_method)
+            and not (overrides.pii_method_explicit and _is_llm_pii_route(method))
+        ):
+            # Model-only mode: an explicit --pii-llm-model implies an LLM route for
+            # cases that natively use LLM PII, even when the suite-wide --pii-method
+            # (explicit or env-defaulted) is non-LLM. Prefer the inference-server
+            # route when an endpoint is configured for the run (--llm-base-url);
+            # otherwise keep the case's native LLM method. An explicit LLM-route
+            # --pii-method wins, and per-case --pii-method-case overrides are
+            # applied later in the runner, so they still take precedence.
+            if overrides.llm_base_url:
+                try:
+                    from tools.config import INFERENCE_SERVER_PII_OPTION
+                except ImportError:
+                    INFERENCE_SERVER_PII_OPTION = "Local inference server"
+                method = INFERENCE_SERVER_PII_OPTION
+            else:
+                method = native_method
+        if method:
+            patch["pii_identification_method"] = method
     if overrides.pii_llm_model:
         patch["pii_llm_model"] = overrides.pii_llm_model.strip()
     if overrides.chosen_local_ocr_model:
@@ -133,6 +164,9 @@ def overrides_from_argv(
     chosen_ocr_model_explicit: bool = False,
     pii_llm_model_explicit: bool = False,
     inference_server_vlm_model: str | None = None,
+    overwrite_existing_ocr_results: bool | None = None,
+    pii_method_explicit: bool = False,
+    llm_base_url: str | None = None,
 ) -> BenchmarkStackOverrides | None:
     # ``chosen_ocr_model`` / ``pii_llm_model`` default from env (e.g.
     # $CLOUD_VLM_MODEL_CHOICE / $CLOUD_LLM_PII_MODEL_CHOICE, often a Bedrock model
@@ -154,15 +188,18 @@ def overrides_from_argv(
         # Non-LLM PII route (Local, AWS Comprehend, ...): no PII-detector LLM is
         # used, so drop the env-defaulted model instead of reporting it.
         pii_llm_model = None
-    if not any(
-        (
-            ocr_method,
-            pii_method,
-            pii_llm_model,
-            chosen_local_ocr_model,
-            chosen_ocr_model,
-            app_config_path,
+    if (
+        not any(
+            (
+                ocr_method,
+                pii_method,
+                pii_llm_model,
+                chosen_local_ocr_model,
+                chosen_ocr_model,
+                app_config_path,
+            )
         )
+        and overwrite_existing_ocr_results is None
     ):
         return None
     effective_ocr_method = ocr_method
@@ -178,4 +215,63 @@ def overrides_from_argv(
         chosen_local_ocr_model=chosen_local_ocr_model,
         chosen_ocr_model=chosen_ocr_model,
         app_config_path=app_config_path,
+        overwrite_existing_ocr_results=overwrite_existing_ocr_results,
+        pii_method_explicit=pii_method_explicit,
+        pii_llm_model_explicit=pii_llm_model_explicit,
+        llm_base_url=llm_base_url,
     )
+
+
+_LLM_PII_ROUTE_TOKENS = (
+    "llm",
+    "transformers",
+    "inference server",
+    "inference-server",
+    "bedrock",
+)
+
+
+def _is_llm_pii_route(method: str) -> bool:
+    """True when a PII identification method name denotes an LLM-backed route.
+
+    Checked before plain "local" so "Local transformers LLM" classifies as LLM.
+    """
+    key = (method or "").strip().casefold()
+    return any(token in key for token in _LLM_PII_ROUTE_TOKENS)
+
+
+def llm_pii_skip_reason(native_settings, effective_settings) -> str | None:
+    """Skip reason for LLM-dependent gold cases, else None.
+
+    Cases whose *native* PII method is an LLM route are blessed with LLM output
+    (custom labels/instructions, e.g. LAUREN/UNIVERSITY). Forcing a non-LLM method
+    (Local / GLiNER / Comprehend) cannot reproduce that gold — typically zero boxes —
+    and selecting an LLM method with no resolvable model detects nothing either.
+    Skip both situations with an explicit message so the suite log shows why.
+    """
+    native_method = (
+        getattr(native_settings, "pii_identification_method", "") or ""
+    ).strip()
+    if not _is_llm_pii_route(native_method):
+        return None
+    effective_method = (
+        getattr(effective_settings, "pii_identification_method", "") or ""
+    ).strip()
+    if not _is_llm_pii_route(effective_method):
+        return (
+            f"main surface skipped: case natively uses LLM PII ({native_method!r}) but the "
+            f"effective PII method is non-LLM ({effective_method!r}); run it with an LLM "
+            f"PII method and model (e.g. --pii-method/--pii-llm-model)"
+        )
+    from derive_app_eval_instructions import resolve_pii_llm_model
+
+    explicit = (getattr(effective_settings, "pii_llm_model", "") or "").strip()
+    model = resolve_pii_llm_model(effective_method, explicit)
+    # Config files use the literal string "None" for unset model choices
+    # (same convention as tools/run_vlm.py), so treat it as no model.
+    if not model or model.strip().casefold() == "none":
+        return (
+            f"main surface skipped: case requires LLM PII ({effective_method!r}) but no LLM "
+            f"model is configured (set --pii-llm-model or the route's config default)"
+        )
+    return None
