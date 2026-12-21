@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doc_redaction"
-version = "2.11.1"
+version = "2.11.2"
 description = "Redact PDF/image-based documents, Word, or CSV/XLSX files using a Gradio-based GUI interface"
 readme = "README_PYPI.md"
 authors = [
@@ -39,7 +39,7 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "gradio>=6.33.0,<7",
+    "gradio>=6.34.0,<7",
     "gradio-pdf-redaction>=0.0.25,<1",
     "gradio_image_annotation_redaction>=0.7.4,<1",
     "spaces",
@@ -58,7 +58,7 @@ dependencies = [
     "boto3>=1.44.3,<2",
     "pyarrow>=25.0.1,<26",
     "openpyxl>=3.1.5,<4",
-    "Faker>=40.44.0,<50",
+    "Faker>=39.1.0,<50",
     "python-levenshtein>=0.27.4,<1",
     "spaczz>=0.6.1,<1",
     "rapidfuzz>=3.10.0,<=3.14.5",
@@ -68,7 +68,7 @@ dependencies = [
     "polars>=1.44,<2",
     "defusedxml>=0.7.1,<1",
     "numpy>=2,<2.5.0",    
-    "google-genai>=2.33.0,<3",
+    "google-genai>=2.33.0,<4",
     "openai>=3.26.1,<4",
     "markdown>=3.10.3,<4",
     "tabulate>=0.9.0,<1",
@@ -108,7 +108,7 @@ vlm = [
 
 # Run Gradio as an mcp server
 mcp = [
-    "gradio[mcp]>=6.33.0,<7"
+    "gradio[mcp]>=6.34.0,<7"
 ]
 
 # Extra dependencies for the GLiNER zero-shot PII detection method (SHOW_GLINER_PII_OPTIONS=True)

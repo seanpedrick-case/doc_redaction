@@ -314,6 +314,73 @@ def test_is_tool_call_json_parse_error_negative():
     )
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Error code: 500 - The model produced output that does not match the expected peg-native format",
+        "Error code: 500 - {'error': {'code': 500, 'message': 'The model produced output that does not match the expected peg-native format', 'type': 'server_error'}}",
+        "common_chat_peg_parse: unparsed peg-native output: <tool_call>…",
+        "Failed to parse input at pos 41: <tool_call>",
+    ],
+)
+def test_is_peg_native_parse_error(text):
+    from redaction_langgraph.llm_errors import is_peg_native_parse_error
+
+    assert is_peg_native_parse_error(RuntimeError(text)) is True
+
+
+def test_is_peg_native_parse_error_negative():
+    from redaction_langgraph.llm_errors import (
+        is_peg_native_parse_error,
+        is_tool_call_json_parse_error,
+    )
+
+    assert is_peg_native_parse_error(RuntimeError("connection refused")) is False
+    assert is_peg_native_parse_error(RuntimeError("context_length_exceeded")) is False
+    # JSON-arg parse failures are a different class and must not cross-match
+    json_err = RuntimeError(
+        "Failed to parse tool call arguments as JSON: invalid string: missing closing quote"
+    )
+    assert is_peg_native_parse_error(json_err) is False
+    peg_err = RuntimeError(
+        "The model produced output that does not match the expected peg-native format"
+    )
+    assert is_tool_call_json_parse_error(peg_err) is False
+
+
+def test_peg_native_retry_prompt_single_call_nudge():
+    from redaction_langgraph.workflow_continue import build_peg_native_retry_prompt
+
+    prompt = build_peg_native_retry_prompt()
+    assert "ONE tool call" in prompt
+    assert "peg-native" in prompt.lower()
+
+
+def test_runtime_wires_peg_native_retry():
+    # Read the source directly: importing runtime.py needs langchain_core, which
+    # the lightweight CI env does not install.
+    runtime_py = (
+        Path(__file__).resolve().parents[1]
+        / "agent-redact"
+        / "redaction_langgraph"
+        / "runtime.py"
+    ).read_text(encoding="utf-8")
+    assert "is_peg_native_parse_error" in runtime_py
+    assert "build_peg_native_retry_prompt" in runtime_py
+    assert "peg_native_retried" in runtime_py
+
+
+def test_agentcore_invoke_wires_peg_native_retry():
+    invoke_py = (
+        Path(__file__).resolve().parents[1]
+        / "agent-redact"
+        / "agentcore"
+        / "invoke_agent.py"
+    ).read_text(encoding="utf-8")
+    assert "is_peg_native_parse_error" in invoke_py
+    assert "build_peg_native_retry_prompt" in invoke_py
+
+
 def test_tool_call_json_retry_prompt_bans_absolute_paths():
     from redaction_langgraph.workflow_continue import build_tool_call_json_retry_prompt
 

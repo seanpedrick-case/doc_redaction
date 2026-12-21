@@ -142,3 +142,291 @@ def test_cli_fails_on_missing_extraction(tmp_path: Path):
         ]
     )
     assert code == 1
+
+
+def test_extract_lists_from_bash_curl_json_body():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "bash",
+                "args": {
+                    "command": (
+                        "curl -s -m 120 -X POST "
+                        "http://localhost:7861/agent/verify_redaction_coverage "
+                        "-H 'Content-Type: application/json' "
+                        '-d \'{"review_csv_path": "/x.csv", '
+                        '"must_redact": ["hyde", "lauren"], '
+                        '"must_not_redact": ["kornbluth"]}\' | tee coverage.json'
+                    )
+                },
+            }
+        ]
+    }
+    lists = extract_lists_from_tool_calls(payload)
+    assert [normalize_phrase(x) for x in lists["must_redact"]] == ["hyde", "lauren"]
+    assert [normalize_phrase(x) for x in lists["must_not_redact"]] == ["kornbluth"]
+
+
+def test_extract_lists_from_bash_cli_flags():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "bash",
+                "args": {
+                    "command": (
+                        "python tools/verify_redaction_coverage.py review.csv ocr.csv "
+                        "--must-redact 'hyde|lauren' --must-redact university "
+                        "--must-not-redact kornbluth"
+                    )
+                },
+            }
+        ]
+    }
+    lists = extract_lists_from_tool_calls(payload)
+    assert {normalize_phrase(x) for x in lists["must_redact"]} == {
+        "hyde",
+        "lauren",
+        "university",
+    }
+    assert [normalize_phrase(x) for x in lists["must_not_redact"]] == ["kornbluth"]
+
+
+def test_extract_lists_from_bash_doc_redact_deny_list():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "bash",
+                "args": {
+                    "command": (
+                        "curl -s -X POST http://localhost:7861/agent/redact_document "
+                        '-d \'{"document_file": "/x.pdf", "deny_list": ["Alice"]}\''
+                    )
+                },
+            }
+        ]
+    }
+    lists = extract_lists_from_tool_calls(payload)
+    assert lists["deny_list"] == ["Alice"]
+
+
+def test_extract_lists_ignores_non_policy_commands():
+    payload = {"tool_calls": [{"tool": "bash", "args": {"command": "ls -la; echo hi"}}]}
+    lists = extract_lists_from_tool_calls(payload)
+    assert lists == {"must_redact": [], "must_not_redact": [], "deny_list": []}
+
+
+def test_extract_lists_bash_malformed_json_no_crash():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "bash",
+                "args": {
+                    "command": (
+                        "curl -X POST http://x/agent/verify_redaction_coverage "
+                        "-d '{invalid'"
+                    )
+                },
+            }
+        ]
+    }
+    lists = extract_lists_from_tool_calls(payload)
+    assert lists["must_redact"] == []
+
+
+def test_extract_lists_bash_help_command_does_not_reset_last():
+    payload = {
+        "tool_calls": [
+            {
+                "tool": "verify_coverage",
+                "args": {"must_redact": ["Alice"], "must_not_redact": []},
+            },
+            {
+                "tool": "bash",
+                "args": {"command": "python tools/verify_redaction_coverage.py --help"},
+            },
+        ]
+    }
+    last = extract_lists_from_tool_calls(payload, aggregate="last")
+    assert last["must_redact"] == ["Alice"]
+
+
+def _names(calls):
+    from compare_policy_lists import expand_pi_native_tool_calls
+
+    return [
+        str(c.get("tool"))
+        for c in expand_pi_native_tool_calls(calls)
+        if isinstance(c, dict)
+    ]
+
+
+def test_expand_pi_bash_curl_endpoint_maps_to_redaction_tool():
+    calls = [
+        {
+            "tool": "bash",
+            "args": {
+                "command": "curl -X POST http://x/agent/verify_redaction_coverage -d '{}'"
+            },
+        }
+    ]
+    names = _names(calls)
+    assert "verify_coverage" in names
+    # Original call preserved
+    assert "bash" in names
+
+
+def test_expand_pi_bash_ls_of_tool_script_is_not_an_invocation():
+    calls = [
+        {
+            "tool": "bash",
+            "args": {
+                "command": 'ls "../../tools/verify_redaction_coverage.py" 2>/dev/null'
+            },
+        }
+    ]
+    names = _names(calls)
+    assert "verify_coverage" not in names
+
+
+def test_expand_pi_bash_help_invocation_is_not_counted():
+    calls = [
+        {
+            "tool": "bash",
+            "args": {
+                "command": 'python "C:/repo/tools/verify_redaction_coverage.py" --help'
+            },
+        }
+    ]
+    names = _names(calls)
+    assert "verify_coverage" not in names
+
+
+def test_expand_pi_bash_python_script_execution_maps_verify_coverage():
+    calls = [
+        {
+            "tool": "bash",
+            "args": {
+                "command": "cd ../.. && python tools/verify_redaction_coverage.py "
+                '"ws/review.csv" --must-redact "Hyde" 2>&1 | tail -60'
+            },
+        }
+    ]
+    names = _names(calls)
+    assert "verify_coverage" in names
+    assert "run_workspace_python_script" in names
+
+
+def test_expand_pi_write_then_run_script_correlates_content():
+    calls = [
+        {
+            "tool": "write",
+            "args": {
+                "path": "run_initial.py",
+                "content": (
+                    "import os\n"
+                    'os.environ.setdefault("DOC_REDACTION_GRADIO_URL","http://x")\n'
+                    "from remote_redaction import call_doc_redact\n"
+                    "call_doc_redact('a.pdf', dest)\n"
+                ),
+            },
+        },
+        {
+            "tool": "bash",
+            "args": {"command": "timeout 3000 python run_initial.py 2>&1 | tail -50"},
+        },
+    ]
+    names = _names(calls)
+    assert "doc_redact" in names
+    assert "run_workspace_python_script" in names
+    assert "write_workspace_text" in names
+
+
+def test_expand_pi_env_var_name_does_not_false_positive_doc_redact():
+    # DOC_REDACTION_GRADIO_URL contains "doc_redact" as a substring but is
+    # not a doc_redact invocation.
+    calls = [
+        {
+            "tool": "write",
+            "args": {
+                "path": "run_apply.py",
+                "content": (
+                    "import os\n"
+                    'os.environ.setdefault("DOC_REDACTION_GRADIO_URL","http://x")\n'
+                    'raw=client.predict(a, b, None, api_name="/review_apply")\n'
+                ),
+            },
+        },
+        {
+            "tool": "bash",
+            "args": {"command": "timeout 1200 python run_apply.py 2>&1 | tail -30"},
+        },
+    ]
+    names = _names(calls)
+    assert "review_apply" in names
+    assert "doc_redact" not in names
+
+
+def test_expand_pi_env_prefix_and_absolute_python_path():
+    calls = [
+        {
+            "tool": "bash",
+            "args": {
+                "command": (
+                    "export PYTHONPATH=../.pi/helpers DOC_REDACTION_GRADIO_URL=http://x "
+                    "| /c/Users/Sean/miniconda3/envs/redaction/python "
+                    "../.pi/helpers/run_doc_redact.py --pdf a.pdf"
+                )
+            },
+        }
+    ]
+    names = _names(calls)
+    assert "doc_redact" in names
+
+
+def test_expand_pi_heredoc_httpx_call_maps_verify_coverage():
+    calls = [
+        {
+            "tool": "bash",
+            "args": {
+                "command": (
+                    "python - << 'PY'\n"
+                    "import httpx\n"
+                    'r=httpx.post("http://x/agent/verify_redaction_coverage", json={})\n'
+                    "PY"
+                )
+            },
+        }
+    ]
+    names = _names(calls)
+    assert "verify_coverage" in names
+    assert "run_workspace_python_script" in names
+
+
+def test_expand_pi_read_skill_file_not_mapped_but_workspace_read_is():
+    calls = [
+        {
+            "tool": "read",
+            "args": {"path": "C:/repo/workspace/.pi/skills/doc-redaction-app/SKILL.md"},
+        },
+        {"tool": "read", "args": {"path": "redact/doc/review/agent_review_file.csv"}},
+    ]
+    names = _names(calls)
+    assert names.count("read_workspace_text") == 1
+
+
+def test_expand_pi_ls_only_command_maps_list_workspace_files():
+    calls = [{"tool": "bash", "args": {"command": "pwd; ls -R redact | head -40"}}]
+    names = _names(calls)
+    assert "list_workspace_files" in names
+
+
+def test_expand_pi_langgraph_calls_pass_through_unchanged():
+    calls = [
+        {"tool": "doc_redact", "args": {"pdf_relative_path": "a.pdf"}},
+        {"tool": "verify_coverage", "args": {"must_redact": ["Alice"]}},
+        {"tool": "review_apply", "args": {}},
+    ]
+    from compare_policy_lists import expand_pi_native_tool_calls
+
+    expanded = expand_pi_native_tool_calls(calls)
+    assert expanded == calls  # no synthetic calls added

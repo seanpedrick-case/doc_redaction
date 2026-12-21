@@ -47,3 +47,24 @@ def is_malformed_tool_call_response_error(exc: BaseException) -> bool:
     building the invalid tool call — the error surfaces before any tool runs.
     """
     return "'nonetype' object is not subscriptable" in str(exc).lower()
+
+
+def is_peg_native_parse_error(exc: BaseException) -> bool:
+    """True when llama.cpp's peg-native tool-call parser rejects the model output.
+
+    Models whose chat template uses a native/XML tool-call dialect (e.g. Muse
+    Glimmer's embedded atem template) have their raw output parsed server-side
+    by a PEG grammar built from the tool schemas. The strict final parse
+    intermittently fails — typically on multi-tool-call turns, text/thinking
+    around the call, or malformed XML — and the server aborts the whole request
+    with HTTP 500 ("The model produced output that does not match the expected
+    peg-native format"). Known upstream: ggml-org/llama.cpp#27025 (Muse
+    Glimmer), #20650, #20260. The failure happens *before* LangGraph tools run.
+    """
+    text = str(exc).lower()
+    markers = (
+        "peg-native format",
+        "unparsed peg-native output",
+        "failed to parse input at pos",
+    )
+    return any(marker in text for marker in markers)
