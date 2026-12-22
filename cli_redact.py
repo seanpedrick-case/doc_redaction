@@ -33,7 +33,6 @@ from tools.config import (
     DEFAULT_DUPLICATE_DETECTION_THRESHOLD,
     DEFAULT_FUZZY_SPELLING_MISTAKES_NUM,
     DEFAULT_HANDWRITE_SIGNATURE_CHECKBOX,
-    DEFAULT_INFERENCE_SERVER_PII_MODEL,
     DEFAULT_INFERENCE_SERVER_VLM_MODEL,
     DEFAULT_LANGUAGE,
     DEFAULT_LOCAL_OCR_MODEL,
@@ -891,7 +890,10 @@ python cli_redact.py --task combine_review_pdfs --input_file path/to/review1.pdf
     )
     llm_group.add_argument(
         "--inference_server_pii_model",
-        default=DEFAULT_INFERENCE_SERVER_PII_MODEL,
+        # Empty default: when unset, the route keeps using the
+        # INFERENCE_SERVER_LLM_PII_MODEL_CHOICE config value (this flag previously
+        # had no effect at all); when set, main() rebinds that constant to it.
+        default="",
         help="Inference server PII detection model name.",
     )
     llm_group.add_argument(
@@ -1186,6 +1188,24 @@ def main(direct_mode_args={}):
     else:
         # Parse command line arguments
         args = parser.parse_args()
+
+    # Honour the effective --inference_server_api_url for this run: consumer
+    # modules imported the config value by name at load time, so rebind them to
+    # the URL on args (direct-mode dicts and the CLI flag both land there).
+    from tools.config import apply_inference_server_api_url_override
+
+    apply_inference_server_api_url_override(
+        str(getattr(args, "inference_server_api_url", "") or "")
+    )
+
+    # Same for --inference_server_pii_model: the inference-server PII route reads
+    # its model from the INFERENCE_SERVER_LLM_PII_MODEL_CHOICE config constant,
+    # which consumer modules bound at import time, so rebind it to the args value.
+    from tools.config import apply_inference_server_pii_model_override
+
+    apply_inference_server_pii_model_override(
+        str(getattr(args, "inference_server_pii_model", "") or "")
+    )
 
     # --- Handle S3 file downloads ---
     # Download input files from S3 if needed

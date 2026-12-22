@@ -1704,6 +1704,41 @@ INFERENCE_SERVER_API_URL = get_or_create_env_var(
     "INFERENCE_SERVER_API_URL", str(INFERENCE_SERVER_API_URL)
 )
 
+
+def apply_inference_server_api_url_override(url: str) -> None:
+    """Rebind ``INFERENCE_SERVER_API_URL`` to *url* for the current process.
+
+    Consumer modules do ``from tools.config import INFERENCE_SERVER_API_URL``,
+    binding the value at import time, so updating the env var or this module
+    alone would not reach them. Rebind the module global in every loaded
+    consumer (any module whose file lives beside this one, plus the app-level
+    entry points) so a per-run URL override takes effect regardless of import
+    order.
+    """
+    global INFERENCE_SERVER_API_URL
+    url = (url or "").strip()
+    if not url:
+        return
+    INFERENCE_SERVER_API_URL = url
+    os.environ["INFERENCE_SERVER_API_URL"] = url
+
+    import sys
+
+    tools_dir = Path(__file__).resolve().parent
+    for name, module in list(sys.modules.items()):
+        if module is None or name == __name__:
+            continue
+        if not hasattr(module, "INFERENCE_SERVER_API_URL"):
+            continue
+        mod_file = getattr(module, "__file__", None)
+        in_tools = bool(mod_file) and Path(mod_file).resolve().parent == tools_dir
+        if in_tools or name in ("app", "cli_redact", "lambda_entrypoint"):
+            try:
+                setattr(module, "INFERENCE_SERVER_API_URL", url)
+            except Exception:
+                pass
+
+
 # Build up options for models
 model_full_names = list()
 model_short_names = list()
@@ -2103,6 +2138,41 @@ INFERENCE_SERVER_LLM_PII_MODEL_CHOICE = get_or_create_env_var(
         )
     ),
 )  # Model choice for inference-server PII detection. Defaults to DEFAULT_INFERENCE_SERVER_PII_MODEL, then CHOSEN_INFERENCE_SERVER_PII_MODEL
+
+
+def apply_inference_server_pii_model_override(model: str) -> None:
+    """Rebind ``INFERENCE_SERVER_LLM_PII_MODEL_CHOICE`` to *model* for this process.
+
+    Same by-value import problem as :func:`apply_inference_server_api_url_override`:
+    consumer modules (file_redaction, custom_image_analyser_engine,
+    data_anonymise) bound the constant at import time, so rebinding the module
+    global plus every loaded consumer makes a per-run model override (e.g.
+    cli_redact's ``--inference_server_pii_model``) take effect regardless of
+    import order.
+    """
+    global INFERENCE_SERVER_LLM_PII_MODEL_CHOICE
+    model = (model or "").strip()
+    if not model:
+        return
+    INFERENCE_SERVER_LLM_PII_MODEL_CHOICE = model
+    os.environ["INFERENCE_SERVER_LLM_PII_MODEL_CHOICE"] = model
+
+    import sys
+
+    tools_dir = Path(__file__).resolve().parent
+    for name, module in list(sys.modules.items()):
+        if module is None or name == __name__:
+            continue
+        if not hasattr(module, "INFERENCE_SERVER_LLM_PII_MODEL_CHOICE"):
+            continue
+        mod_file = getattr(module, "__file__", None)
+        in_tools = bool(mod_file) and Path(mod_file).resolve().parent == tools_dir
+        if in_tools or name in ("app", "cli_redact", "lambda_entrypoint"):
+            try:
+                setattr(module, "INFERENCE_SERVER_LLM_PII_MODEL_CHOICE", model)
+            except Exception:
+                pass
+
 
 # Is Llama Swap used for model selection?
 USE_LLAMA_SWAP = convert_string_to_boolean(

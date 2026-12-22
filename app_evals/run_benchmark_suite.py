@@ -55,6 +55,7 @@ from benchmark_stack import (  # noqa: E402
     agent_ocr_tool_value,
     apply_benchmark_overrides,
     effective_ocr_method_label,
+    llm_pii_skip_reason,
     overrides_from_argv,
 )
 from derive_app_eval_instructions import (  # noqa: E402
@@ -153,18 +154,22 @@ def _env_default(*names: str, include_agent_env: bool = True) -> str | None:
 _PII_LLM_MODEL_ENV_KEYS = (
     "CLOUD_LLM_PII_MODEL_CHOICE",
     "CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE",
+    "INFERENCE_SERVER_LLM_PII_MODEL_CHOICE",
 )
 
 
 def _export_pii_llm_model_env(model: str) -> dict[str, str | None]:
-    """Point the Bedrock PII model env vars at *model*; returns previous values.
+    """Point the LLM PII model env vars at *model*; returns previous values.
 
-    ``--pii-llm-model`` maps to cli_redact's ``--llm_model_choice``, but the
-    Bedrock PII route reads its model from ``CLOUD_LLM_PII_MODEL_CHOICE`` /
-    ``CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE`` at import time
-    (tools/llm_entity_detection.py). Those load with ``load_dotenv(override=False)``,
-    so a real env var wins over config files — set it before tools.config is
-    imported and the flag actually controls the model used.
+    ``--pii-llm-model`` maps to cli_redact's ``--llm_model_choice`` /
+    ``--inference_server_pii_model``, but the Bedrock PII route reads its model
+    from ``CLOUD_LLM_PII_MODEL_CHOICE`` / ``CLOUD_LLM_PII_CUSTOM_INSTRUCTIONS_MODEL_CHOICE``
+    and the inference-server PII route from ``INFERENCE_SERVER_LLM_PII_MODEL_CHOICE``
+    at import time (tools/llm_entity_detection.py, tools/file_redaction.py). Those
+    load with ``load_dotenv(override=False)``, so a real env var wins over config
+    files — set them before tools.config is imported and the flag actually
+    controls the model used (subprocess runs; in-process runs rebind the constants
+    via cli_redact's override helpers).
     """
     prev = {k: os.environ.get(k) for k in _PII_LLM_MODEL_ENV_KEYS}
     for key in _PII_LLM_MODEL_ENV_KEYS:
@@ -922,10 +927,14 @@ def _run_main_surface(
         return record
 
     settings_path = case_dir / "app_eval_settings.json"
-    settings = apply_benchmark_overrides(
-        settings_from_json(str(settings_path)), overrides
-    )
+    native_settings = settings_from_json(str(settings_path))
+    settings = apply_benchmark_overrides(native_settings, overrides)
     settings = _apply_per_case_pii_method(settings, case_dir.name, pii_method_by_case)
+    skip_reason = llm_pii_skip_reason(native_settings, settings)
+    if skip_reason:
+        record["skipped"] = True
+        record["message"] = skip_reason
+        return record
     pdf_path = resolve_gold_case_pdf(case_dir)
     out_dir = runs_root / "main" / _repeat_run_name(case_dir.name, repeat_index)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -947,6 +956,15 @@ def _run_main_surface(
         output_dir=out_dir,
         whole_page_file=whole_page_file,
         deny_list_file=deny_list_file,
+    )
+    # Benchmarks re-run OCR by default so scores reflect the current model and
+    # config rather than a stale OCR cache; opt out with
+    # --no-overwrite-existing-ocr-results.
+    direct["overwrite_existing_ocr_results"] = (
+        bool(overrides.overwrite_existing_ocr_results)
+        if overrides is not None
+        and overrides.overwrite_existing_ocr_results is not None
+        else True
     )
     app_config = (settings.app_config_path or "").strip()
     if overrides and overrides.app_config_path:
@@ -2637,7 +2655,16 @@ def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
         help="Load this env file in a fresh process for main-app legs "
         "(default: $BENCHMARK_APP_CONFIG_PATH / $APP_CONFIG_PATH).",
     )
-    p.add_argument("--timeout-s", type=float, default=3600.0)
+    p.add_argument(
+        "--no-overwrite-existing-ocr-results",
+        dest="overwrite_existing_ocr_results",
+        action="store_false",
+        default=None,
+        help="Reuse cached OCR results instead of re-running OCR. Benchmarks "
+        "re-run OCR by default so scores reflect the current model/config "
+        "rather than a stale OCR cache.",
+    )
+    p.add_argument("--timeout-s", type=float, default=1800.0)
     p.add_argument(
         "--repeat",
         type=int,
@@ -2800,6 +2827,9 @@ def main(argv: list[str] | None = None) -> int:
                 or (os.environ.get("DEFAULT_INFERENCE_SERVER_VLM_MODEL") or "").strip()
                 or None
             ),
+            overwrite_existing_ocr_results=args.overwrite_existing_ocr_results,
+            pii_method_explicit="--pii-method" in explicit_flags,
+            llm_base_url=(args.llm_base_url or "").strip() or None,
         )
         # Export the Bedrock PII model and cloud/hybrid VLM model env vars before
         # anything in this process imports tools.config (its constants bind at
