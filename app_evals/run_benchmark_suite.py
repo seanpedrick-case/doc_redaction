@@ -2664,7 +2664,7 @@ def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
         "re-run OCR by default so scores reflect the current model/config "
         "rather than a stale OCR cache.",
     )
-    p.add_argument("--timeout-s", type=float, default=3600.0)
+    p.add_argument("--timeout-s", type=float, default=1800.0)
     p.add_argument(
         "--repeat",
         type=int,
