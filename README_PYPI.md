@@ -22,7 +22,7 @@ cd doc_redaction
 pip install -e .
 ```
 
-##### Install extras (Paddle or Transformers/Torch VLM)
+##### Install extras (Paddle, GLiNER, or Transformers/Torch VLM)
 
 To install with PaddleOCR (with a transformers backend as of v2.4.0):
 
@@ -42,6 +42,16 @@ Note that the versions of both PaddleOCR and Torch installed by default are the 
 ```bash
 pip install torch==2.13.0 torchvision==0.28.0 --index-url https://download.pytorch.org/whl/cu130
 ```
+
+##### Install the GLiNER PII detection extra
+
+To use the local zero-shot NER PII detection option ("GLiNER (local)" in the PII detection dropdown):
+
+```bash
+pip install -e ".[gliner]"
+```
+
+This installs the `gliner` package (torch/transformers are already core dependencies). The model weights are downloaded from Hugging Face on first use — set `GLINER_MODEL_NAME` (e.g. `urchade/gliner_multi-v2.1` for multilingual, or `nvidia/gliner-PII` for English PII/PHI fine-tuned) in `config/app_config.env`, and enable the UI option with `SHOW_GLINER_PII_OPTIONS=True`. Further settings (`GLINER_DEVICE`, `GLINER_SCORE_THRESHOLD`, `GLINER_BATCH_SIZE`, `GLINER_MAX_WORDS_PER_CHUNK`, `GLINER_LABEL_MAP`) are documented in `config/app_config.env.example`. In Docker, the main `Dockerfile` installs GLiNER when built with the `INSTALL_GLINER=True` build arg (enabled by default in `docker-compose_llama_agentic.yml`).
 
 #### Option 2 - Install from PyPI
 
@@ -71,6 +81,12 @@ For running VLMs / LLMs with the transformers package:
 
 ```bash
 pip install "doc_redaction[vlm]"
+```
+
+For the local GLiNER zero-shot PII detection option:
+
+```bash
+pip install "doc_redaction[gliner]"
 ```
 
 For programmatic use (CLI-first API matching Gradio `api_name` routes), see **[Python Package usage (Python)](https://seanpedrick-case.github.io/doc_redaction/src/python_package_usage.html)**. The console script **`cli_redact`** is available after install.
@@ -103,7 +119,7 @@ You will need ~40 GB of disk space to run everything depending on the model chos
 
 ##### Without Llama.cpp / vLLM inference server
 
-If you want a working Docker installation without GPU support, you can install from the [Dockerfile](https://github.com/seanpedrick-case/doc_redaction/blob/main/Dockerfile) in the repo. A working example of this, with the CPU version of PaddleOCR, can be found on [Hugging Face](https://huggingface.co/spaces/seanpedrickcase/document_redaction). You can adjust the INSTALL_PADDLEOCR, PADDLE_GPU_ENABLED, INSTALL_VLM, and TORCH_GPU_ENABLED config variables to adjust for PaddleOCR and Transformers packages for local VLM support. Note that GPU-enabled PaddleOCR, and GPU-enabled Transformers/Torch often don't work well together, which is one reason why a Llama.cpp/vLLM inference server Docker installation option is provided below.
+If you want a working Docker installation without GPU support, you can install from the [Dockerfile](https://github.com/seanpedrick-case/doc_redaction/blob/main/Dockerfile) in the repo. A working example of this, with the CPU version of PaddleOCR, can be found on [Hugging Face](https://huggingface.co/spaces/seanpedrickcase/document_redaction). You can adjust the INSTALL_PADDLEOCR, PADDLE_GPU_ENABLED, INSTALL_VLM, INSTALL_GLINER, and TORCH_GPU_ENABLED config variables to adjust for PaddleOCR, GLiNER PII detection, and Transformers packages for local VLM support. Note that GPU-enabled PaddleOCR, and GPU-enabled Transformers/Torch often don't work well together, which is one reason why a Llama.cpp/vLLM inference server Docker installation option is provided below.
 
 The main [Dockerfile](https://github.com/seanpedrick-case/doc_redaction/blob/main/Dockerfile) produces two final images via build targets: **`gradio`** (default web UI, non-root user, named volumes for writable paths) and **`lambda`** (AWS Lambda handler). Build examples:
 
@@ -114,11 +130,11 @@ docker build -f Dockerfile --target lambda -t doc-redaction-lambda .
 
 #### Option 4 - Installation on AWS with CDK
 
-The repo contains a [CDK folder](https://github.com/seanpedrick-case/doc_redaction/tree/main/cdk), that contains all the files you need to setup and deploy to an AWS environment with CDK. The installation wizard is [cdk_install.py](https://github.com/seanpedrick-case/doc_redaction/blob/main/cdk/cdk_install.py), which provides a number of options to deploy the Document Redaction App to AWS for demonstration or production. More details on CDK deployment can be found in the [Installation Guide](https://seanpedrick-case.github.io/doc_redaction/src/installation_guide.html).
+The repo contains a [CDK folder](https://github.com/seanpedrick-case/doc_redaction/tree/main/cdk), that contains all the files you need to setup and deploy to an AWS environment with CDK. The installation wizard is [cdk_install.py](https://github.com/seanpedrick-case/doc_redaction/blob/main/cdk/cdk_install.py), which provides a number of options to deploy the Document Redaction App to AWS for demonstration or production. CDK-specific notes (including CloudFront CSP/CORS and the post-deploy refresh deploy) are in [cdk/README.md](https://github.com/seanpedrick-case/doc_redaction/blob/main/cdk/README.md). More details on CDK deployment can be found in the [Installation Guide](https://seanpedrick-case.github.io/doc_redaction/src/installation_guide.html).
 
 ### 2. Install prerequisites: Tesseract and Poppler
 
-This application relies on two external tools for OCR (Tesseract) and PDF processing (Poppler). Please install them on your system before proceeding.
+This application relies on two external tools for OCR (Tesseract) and PDF processing (Poppler). If not using a Docker-based deployment, you will need to install them on your system before proceeding. To run the Document Redaction app successfully, these tools need to be installed and either 1. added to PATH, or 2. be in a folder that is directly referenced in the config/app_config.env file with the variables TESSERACT_FOLDER and POPPLER_FOLDER (defined [here](https://github.com/seanpedrick-case/doc_redaction/blob/main/tools/config.py) if you want to see the code). The instructions below will guide you through different ways to install these dependencies.
 
 ---
 
@@ -235,6 +251,19 @@ AGENTCORE_RUNTIME_URL=https://bedrock-agentcore.<region>.amazonaws.com/runtimes/
 
 The CDK demo installer can also build an ARM64 runtime image and create the AgentCore resource (`python cdk/cdk_install.py --profile demo --enable-agentic --enable-agentcore-cdk-deploy`). For a console Harness instead of the LangGraph bundle, use `AGENT_ORCHESTRATOR=agentcore-harness` with `AGENTCORE_HARNESS_ARN`. Full deploy, auth, and troubleshooting: [agent-redact/agentcore/README.md](https://github.com/seanpedrick-case/doc_redaction/blob/main/agent-redact/agentcore/README.md).
 
+**AgentCore Harness inside the main app (single container).** Without the separate agent UI, the main app can drive an AgentCore Harness directly. The harness calls the app's redaction functions as inline tools that run in the main container. Set these in `config/app_config.env`:
+
+| Variable | Purpose |
+|----------|---------|
+| `USE_AGENTCORE` | `True` shows the *AI agent redaction instructions* box on the Redact tab and registers the `agentic_redact` API |
+| `AGENTCORE_HARNESS_DETACHED_JOBS` | Optional `True` runs agent redact in a background worker so a Gradio page refresh does not cancel the job (default `False` = streaming) |
+| `SAVE_OUTPUTS_TO_S3` | When `True`, Output-files deliverables from agentic runs are uploaded (streaming path and detached worker both) |
+| `AGENTCORE_HARNESS_ARN` | Harness ARN (`arn:aws:bedrock-agentcore:<region>:<account>:harness/...`) |
+| `AGENTCORE_HARNESS_S3_STAGING_PREFIX` | S3 prefix for per-page review bundles (presigned URLs for harness subagents); defaults to `s3://$S3_OUTPUTS_BUCKET/harness-staging/` |
+| `AGENTCORE_HARNESS_ENABLE_PAGE_REVIEW` | `False` keeps review in the parent agent (no subagents / staging) |
+
+On AWS, `python cdk/cdk_install.py --enable-agentcore-harness` creates the harness, its skill and IAM, and wires these variables into the main container. See [Option 3 in the AgentCore options guide](https://github.com/seanpedrick-case/doc_redaction/blob/main/agent-redact/agentcore/OPTIONS.md).
+
 For llama.cpp + the agent UI together, see the compose examples at the top of [docker-compose_llama_agentic.yml](https://github.com/seanpedrick-case/doc_redaction/blob/main/docker-compose_llama_agentic.yml). Layout of the agent tree: [agent-redact/README.md](https://github.com/seanpedrick-case/doc_redaction/blob/main/agent-redact/README.md). LLM providers, env vars, and Gradio usage: [agent-redact/pi/agent/README.md](https://github.com/seanpedrick-case/doc_redaction/blob/main/agent-redact/pi/agent/README.md).
 
 ### Command line interface
@@ -284,6 +313,11 @@ These settings are useful for all users, regardless of whether you are using AWS
     *   Use these if you installed Tesseract or Poppler to a custom location on **Windows** and did not add them to the system PATH.
     *   Provide the path to the respective installation folders (for Poppler, point to the `bin` sub-directory).
     *   **Examples:** `POPPLER_FOLDER=C:/Program Files/poppler-24.02.0/bin/` `TESSERACT_FOLDER=tesseract/`
+
+*   `TESSERACT_DATA_FOLDER`
+    *   If Tesseract runs but you see an error like `Error opening data file ./eng.traineddata` or `Tesseract couldn't load any languages`, this is usually because it can't find the `tessdata/` language files.
+    *   Set this to the folder that contains `eng.traineddata` (typically a `tessdata` directory).
+    *   **Examples (Windows):** `TESSERACT_DATA_FOLDER=C:/Program Files/Tesseract-OCR/tessdata`
 
 *   `SHOW_LANGUAGE_SELECTION=True`
     *   Set to `True` to display a language selection dropdown in the UI for OCR processing.
@@ -366,7 +400,7 @@ If you want external agents to call this app reliably without re-implementing Gr
     
 To extract text from documents, the 'Local' options are PikePDF for PDFs with selectable text, and OCR with Tesseract. Use AWS Textract to extract more complex elements e.g. handwriting, signatures, or unclear text. PaddleOCR and VLM support is also provided (see the installation instructions below). 
 
-For PII identification, 'Local' (based on spaCy) gives good results if you are looking for common names or terms, or a custom list of terms to redact (see Redaction settings).  AWS Comprehend gives better results at a small cost.
+For PII identification, 'Local' (based on spaCy) gives good results if you are looking for common names or terms, or a custom list of terms to redact (see Redaction settings).  AWS Comprehend gives better results at a small cost. A 'GLiNER (local)' option (zero-shot NER, enabled via `SHOW_GLINER_PII_OPTIONS=True` and the `gliner` extra — see *Install extras* above) is also available: set `GLINER_MODEL_NAME` (e.g. `urchade/gliner_multi-v2.1` for multilingual, or `nvidia/gliner-PII` for English PII/PHI fine-tuned, NVIDIA Open Model License) and optionally `GLINER_DEVICE`, `GLINER_SCORE_THRESHOLD`, `GLINER_BATCH_SIZE`, `GLINER_MAX_WORDS_PER_CHUNK`, and `GLINER_LABEL_MAP` to customise entity labels. GLiNER runs fully locally and uses its own entity list based on the AWS Comprehend entity list (`FULL_GLINER_ENTITY_LIST` / `CHOSEN_GLINER_ENTITIES`, more literally descriptive labels such as NAME, EMAIL, PHONE, UK_NATIONAL_INSURANCE_NUMBER). Regex/rule-based and word-list entities (`GLINER_DETERMINISTIC_ENTITIES`, default TITLES, STREETNAME, UKPOSTCODE, CUSTOM, CUSTOM_FUZZY) are still detected by the deterministic spaCy recognizers rather than the NER model when GLiNER is selected.
 
 Additional options on the 'Redaction settings' include, the type of information to redact (e.g. people, places), custom terms to include/ exclude from redaction, fuzzy matching, language settings, and whole page redaction. After redaction is complete, you can view and modify suggested redactions on the 'Review redactions' tab to quickly create a final redacted document.
 
