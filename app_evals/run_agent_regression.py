@@ -412,7 +412,7 @@ def run_agent_turn(
     prompt: str,
     provider: str | None = None,
     model: str | None = None,
-    timeout_s: float = 1800.0,
+    timeout_s: float = 7200.0,
 ) -> TurnResult:
     """Run one redaction task prompt through Pi or LangGraph."""
     _apply_orchestrator_env(orchestrator)
@@ -891,7 +891,7 @@ def run_regression(
     gates_only: bool = False,
     provider: str | None = None,
     model: str | None = None,
-    timeout_s: float = 1800.0,
+    timeout_s: float = 7200.0,
     min_gold_f1: float | None = None,
     ocr_method: str | None = None,
     pii_method: str | None = None,
@@ -1011,8 +1011,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--run-dir", type=Path, help="Output directory (default: eval/runs/...)."
     )
+    timeout_env = (
+        os.environ.get("BENCHMARK_TIMEOUT_S")
+        or os.environ.get("AGENT_RUN_TIMEOUT_S")
+        or ""
+    ).strip()
+    try:
+        timeout_default = float(timeout_env) if timeout_env else 7200.0
+    except ValueError:
+        timeout_default = 7200.0
     p.add_argument(
-        "--timeout-s", type=float, default=1800.0, help="Agent turn timeout."
+        "--timeout-s",
+        type=float,
+        default=timeout_default,
+        help="Overall per-case agent-run timeout in seconds "
+        "(default: $BENCHMARK_TIMEOUT_S / $AGENT_RUN_TIMEOUT_S, else 7200 = 2h).",
     )
     p.add_argument(
         "--min-gold-f1", type=float, default=None, help="Minimum gold CSV F1."

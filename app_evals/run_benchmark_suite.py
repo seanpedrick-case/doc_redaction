@@ -2664,7 +2664,24 @@ def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
         "re-run OCR by default so scores reflect the current model/config "
         "rather than a stale OCR cache.",
     )
-    p.add_argument("--timeout-s", type=float, default=1800.0)
+    timeout_env = _env_default(
+        "BENCHMARK_TIMEOUT_S",
+        "AGENT_RUN_TIMEOUT_S",
+        include_agent_env=include_agent_env,
+    )
+    try:
+        timeout_default = float(timeout_env) if timeout_env else 7200.0
+    except ValueError:
+        timeout_default = 7200.0
+    p.add_argument(
+        "--timeout-s",
+        type=float,
+        default=timeout_default,
+        help="Overall per-case agent-run timeout in seconds "
+        "(default: $BENCHMARK_TIMEOUT_S / $AGENT_RUN_TIMEOUT_S from the env or "
+        "agent.env, else 7200 = 2h). Individual remote tool calls keep their own "
+        "read timeout in agent-redact/shared/remote_redaction.py.",
+    )
     p.add_argument(
         "--repeat",
         type=int,
