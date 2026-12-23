@@ -454,7 +454,7 @@ def verify_redaction_coverage(
                 )
                 page_report.pass_with_cleanup = False
 
-        seen_terms: set[tuple[int, str]] = set()
+        seen_uncovered: set[tuple[int, str, float, float, float, float]] = set()
         if must_redact_re:
             for wr in page_ocr:
                 wt = (wr.get("word_text") or wr.get("text") or "").strip()
@@ -465,25 +465,30 @@ def verify_redaction_coverage(
                 wb = word_box(wr)
                 if wb is None:
                     continue
-                key = (page, wt.lower())
-                if key in seen_terms:
-                    continue
-                seen_terms.add(key)
+                # Check coverage for every occurrence of a must-redact term on
+                # the page. De-duplicate only identical uncovered boxes (e.g.
+                # repeated OCR rows for the same word), never other occurrences
+                # of the same term elsewhere on the page.
                 covered = is_covered_by_review(*wb, page_review)
-                if not covered:
-                    page_report.uncovered_terms.append(
-                        TermHit(
-                            page=page,
-                            text=wt,
-                            word_x0=wb[0],
-                            word_y0=wb[1],
-                            word_x1=wb[2],
-                            word_y1=wb[3],
-                            line=str(wr.get("line", "")),
-                            covered=False,
-                        )
+                if covered:
+                    continue
+                key = (page, wt.lower(), *(round(v, 6) for v in wb))
+                if key in seen_uncovered:
+                    continue
+                seen_uncovered.add(key)
+                page_report.uncovered_terms.append(
+                    TermHit(
+                        page=page,
+                        text=wt,
+                        word_x0=wb[0],
+                        word_y0=wb[1],
+                        word_x1=wb[2],
+                        word_y1=wb[3],
+                        line=str(wr.get("line", "")),
+                        covered=False,
                     )
-                    page_report.pass_strict = False
+                )
+                page_report.pass_strict = False
 
         if redacted_text_by_page and must_redact_re:
             page_text = redacted_text_by_page.get(page, "")
