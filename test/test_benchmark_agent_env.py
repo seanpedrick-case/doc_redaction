@@ -427,3 +427,29 @@ def test_fail_fast_applies_for_explicit_flag_and_main_only() -> None:
         is False
     )
     assert rbs._should_fail_fast_on_llm_base_url({"agent"}, None, False) is False
+
+
+def test_ocr_bbox_iou_threshold_flag_recorded_and_typed() -> None:
+    parser = rbs._build_parser(include_agent_env=False)
+    args = parser.parse_args(["--surfaces", "main", "--ocr-bbox-iou-threshold", "0.5"])
+    assert args.ocr_bbox_iou_threshold == 0.5
+    assert "--ocr-bbox-iou-threshold" in (args._explicit_flags or set())
+
+
+def test_ocr_bbox_iou_threshold_defaults_to_env(monkeypatch) -> None:
+    monkeypatch.setitem(rbs._PRISTINE_ENV, "AGENT_EVAL_OCR_IOU_THRESHOLD", "0.3")
+    parser = rbs._build_parser(include_agent_env=False)
+    args = parser.parse_args(["--surfaces", "main"])
+    assert args.ocr_bbox_iou_threshold == 0.3
+    assert "--ocr-bbox-iou-threshold" not in (
+        getattr(args, "_explicit_flags", None) or set()
+    )
+
+
+def test_ocr_bbox_iou_threshold_unset_by_default(monkeypatch) -> None:
+    monkeypatch.delitem(
+        rbs._PRISTINE_ENV, "AGENT_EVAL_OCR_IOU_THRESHOLD", raising=False
+    )
+    parser = rbs._build_parser(include_agent_env=False)
+    args = parser.parse_args(["--surfaces", "main"])
+    assert args.ocr_bbox_iou_threshold is None

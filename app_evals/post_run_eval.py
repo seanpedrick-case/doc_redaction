@@ -735,6 +735,41 @@ def _task_completion_actual_output(assistant_output: str) -> str:
     return text[:12000]
 
 
+class _JudgeTimeoutError(Exception):
+    """Raised when the DeepEval judge call exceeds DEEPEVAL_JUDGE_TIMEOUT_S."""
+
+
+def _deepeval_judge_timeout_s() -> float:
+    """Max seconds to wait for one DeepEval judge call; <=0 disables the bound.
+
+    The judge runs on a daemon thread during post-run eval, so an unbounded
+    call to an unreachable judge server can hang past process exit and the
+    eval summary is never written. Default 600s.
+    """
+    value = _env_float("DEEPEVAL_JUDGE_TIMEOUT_S")
+    return 600.0 if value is None else value
+
+
+def _measure_metric_with_timeout(metric: Any, test_case: Any, timeout_s: float) -> None:
+    if timeout_s <= 0:
+        metric.measure(test_case)
+        return
+    import concurrent.futures
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(metric.measure, test_case)
+    try:
+        future.result(timeout=timeout_s)
+    except concurrent.futures.TimeoutError:
+        raise _JudgeTimeoutError(
+            f"judge did not finish within {timeout_s:.0f}s "
+            "(DEEPEVAL_JUDGE_TIMEOUT_S); metric skipped"
+        ) from None
+    finally:
+        # Never block on the still-running judge thread at process exit.
+        pool.shutdown(wait=False)
+
+
 def _score_deepeval_metric(
     *,
     name: str,
@@ -846,7 +881,7 @@ def _score_deepeval_metric(
 
     judge_start = time.perf_counter()
     try:
-        metric.measure(test_case)
+        _measure_metric_with_timeout(metric, test_case, _deepeval_judge_timeout_s())
         row = _metric_row(name, metric)
         row["duration_s"] = round(time.perf_counter() - judge_start, 3)
         print(
@@ -854,6 +889,15 @@ def _score_deepeval_metric(
             f"in {row['duration_s']}s",
             flush=True,
         )
+        return row
+    except _JudgeTimeoutError as exc:
+        duration_s = round(time.perf_counter() - judge_start, 3)
+        print(f"[deepeval] {name}: TIMEOUT after {duration_s}s: {exc}", flush=True)
+        # An unreachable/hung judge is NOT a scored agent failure: mark the
+        # metric skipped so the run still returns outputs and the metric is
+        # excluded from that metric's n in the summary CSVs.
+        row = _skipped(name, f"DeepEval judge timeout: {exc}")
+        row["duration_s"] = duration_s
         return row
     except Exception as exc:
         duration_s = round(time.perf_counter() - judge_start, 3)

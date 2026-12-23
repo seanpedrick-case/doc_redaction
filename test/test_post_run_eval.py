@@ -128,6 +128,54 @@ def test_deepeval_judge_error_marks_metric_skipped_not_failed(monkeypatch, tmp_p
     assert "judge error" in row["reason"].lower()
 
 
+def test_deepeval_judge_timeout_marks_metric_skipped_not_hanging(monkeypatch, tmp_path):
+    """A hung judge call (unreachable server) must hit DEEPEVAL_JUDGE_TIMEOUT_S
+    and return a skipped metric instead of blocking until process exit, so
+    eval_summary.json is still written."""
+    pytest.importorskip("deepeval")
+    import time as _time
+
+    import deepeval_metrics
+    from post_run_eval import _score_deepeval_metric
+
+    class Hangs:
+        score = 0.0
+        reason = ""
+
+        def measure(self, tc):
+            _time.sleep(30)
+
+        def is_successful(self):
+            return False
+
+    from deepeval.test_case import ToolCall
+
+    monkeypatch.setattr(
+        deepeval_metrics, "build_regression_deepeval_metrics", lambda *a, **k: [Hangs()]
+    )
+    monkeypatch.setattr(
+        deepeval_metrics,
+        "expected_tool_calls",
+        lambda *a, **k: [ToolCall(name="doc_redact")],
+    )
+    monkeypatch.setenv("DEEPEVAL_JUDGE_TIMEOUT_S", "0.5")
+    row = _score_deepeval_metric(
+        name="task_completion",
+        gold_case_dir=tmp_path,
+        run_dir=tmp_path,
+        task="t",
+        tool_args={"tool_calls": [{"tool": "doc_redact"}]},
+        assistant_output="done",
+        include_policy=False,
+        include_tool=False,
+        include_task=True,
+    )
+    assert row["skipped"] is True
+    assert row["pass"] is None
+    assert row["score"] is None
+    assert "timeout" in row["reason"].lower()
+
+
 def test_tool_correctness_no_tool_calls_is_scored_failure_not_skipped(
     monkeypatch, tmp_path
 ):

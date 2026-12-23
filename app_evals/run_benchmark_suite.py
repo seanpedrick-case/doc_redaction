@@ -2572,6 +2572,20 @@ def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
         "$DEEPEVAL_OPENAI_MODEL_NAME).",
     )
     p.add_argument(
+        "--ocr-bbox-iou-threshold",
+        action=_RecordExplicitFlag,
+        type=float,
+        default=_env_default(
+            "AGENT_EVAL_OCR_IOU_THRESHOLD",
+            include_agent_env=include_agent_env,
+        ),
+        help="Require word bbox IoU >= this threshold when matching run OCR words "
+        "against the gold case (sets AGENT_EVAL_OCR_IOU_THRESHOLD, read at eval "
+        "time by compare_ocr_gold_for_run; value in (0, 1]). Makes the OCR gold "
+        "F1 position-aware instead of text-only. Default: "
+        "$AGENT_EVAL_OCR_IOU_THRESHOLD or unset (text-only matching).",
+    )
+    p.add_argument(
         "--ocr-method",
         action=_RecordExplicitFlag,
         default=_env_default(
@@ -2825,6 +2839,22 @@ def main(argv: list[str] | None = None) -> int:
         args.deepeval_openai_model,
         explicit=deepeval_openai_model_explicit,
     )
+    # An explicitly typed --ocr-bbox-iou-threshold sets AGENT_EVAL_OCR_IOU_THRESHOLD
+    # in os.environ so the eval (in the cli_redact subprocess, which inherits the
+    # copied environment) scores OCR words position-aware, not text-only.
+    if "--ocr-bbox-iou-threshold" in argv_flags:
+        try:
+            ocr_iou = float(args.ocr_bbox_iou_threshold)
+        except (TypeError, ValueError):
+            ocr_iou = 0.0
+        if not 0.0 < ocr_iou <= 1.0:
+            print(
+                "--ocr-bbox-iou-threshold must be a number in (0, 1]",
+                file=sys.stderr,
+            )
+            return 2
+        os.environ["AGENT_EVAL_OCR_IOU_THRESHOLD"] = str(ocr_iou)
+        _flag_set("AGENT_EVAL_OCR_IOU_THRESHOLD")
 
     try:
         explicit_flags = getattr(args, "_explicit_flags", None) or set()
