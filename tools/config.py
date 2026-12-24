@@ -1467,6 +1467,36 @@ INFERENCE_SERVER_TIMEOUT = int(
     get_or_create_env_var("INFERENCE_SERVER_TIMEOUT", "300")
 )  # Timeout in seconds for API requests
 
+INFERENCE_SERVER_API_KEY = get_or_create_env_var(
+    "INFERENCE_SERVER_API_KEY", ""
+)  # Optional Bearer token for inference-server APIs that require auth (e.g. the Hugging Face router at https://router.huggingface.co/v1 with a HF token)
+
+
+def get_inference_server_api_key() -> str:
+    """Return the inference-server API key, read at call time.
+
+    Reads the environment first so per-run overrides take effect even though
+    consumer modules import config values by value at import time.
+    """
+    return os.environ.get("INFERENCE_SERVER_API_KEY") or INFERENCE_SERVER_API_KEY
+
+
+def is_huggingface_router_url(api_url: str) -> bool:
+    """True when *api_url* points at Hugging Face's OpenAI-compatible inference router.
+
+    The router (https://router.huggingface.co/v1) requires an Authorization
+    header and an explicit ``model`` field, and rejects server-specific sampling
+    fields, so callers use this to switch to a strict OpenAI payload.
+    """
+    if not api_url:
+        return False
+    try:
+        host = (urllib.parse.urlparse(str(api_url)).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "router.huggingface.co" or host.endswith(".huggingface.co")
+
+
 DEFAULT_INFERENCE_SERVER_VLM_MODEL = get_or_create_env_var(
     "DEFAULT_INFERENCE_SERVER_VLM_MODEL", "qwen_3_8_27b"
 )  # Default model name for inference-server VLM API calls. If empty, uses INFERENCE_SERVER_MODEL_NAME or server default

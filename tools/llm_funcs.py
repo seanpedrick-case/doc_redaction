@@ -102,6 +102,8 @@ from tools.config import (
     USE_TRANSFORMERS_VLM_MODEL_AS_LLM,
     VLM_DISABLE_QWEN3_5_THINKING,
     VLM_QWEN3_5_NOTHINK_SUFFIX,
+    get_inference_server_api_key,
+    is_huggingface_router_url,
 )
 
 
@@ -1901,6 +1903,7 @@ def call_inference_server_api(
     api_url: str = "http://localhost:8080",
     model_name: str = None,
     use_llama_swap: bool = USE_LLAMA_SWAP,
+    api_key: str = None,
 ):
     """
     Calls a inference-server API endpoint with a formatted user message and system prompt,
@@ -1993,6 +1996,27 @@ def call_inference_server_api(
     if INFERENCE_SERVER_DISABLE_THINKING:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
 
+    if api_key is None:
+        api_key = get_inference_server_api_key()
+    hf_router = is_huggingface_router_url(api_url)
+    if hf_router:
+        # The Hugging Face router is strictly OpenAI-compatible: drop
+        # llama.cpp/vLLM-specific fields and require an explicit model id.
+        for _key in ("repeat_penalty", "top_k", "chat_template_kwargs"):
+            payload.pop(_key, None)
+        if not model_name:
+            raise ValueError(
+                "model_name is required when calling the Hugging Face inference "
+                "router. Set INFERENCE_SERVER_LLM_PII_MODEL_CHOICE / "
+                "DEFAULT_INFERENCE_SERVER_PII_MODEL to the HF model id "
+                "(e.g. 'meta-models/Muse-Glimmer-1.5-30B')."
+            )
+        payload["model"] = model_name
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
     # Determine the endpoint based on streaming preference
     if stream:
         endpoint = f"{api_url}/v1/chat/completions"
@@ -2005,7 +2029,7 @@ def call_inference_server_api(
             response = requests.post(
                 endpoint,
                 json=payload,
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 stream=True,
                 timeout=timeout_wait,
             )
@@ -2084,7 +2108,7 @@ def call_inference_server_api(
             response = requests.post(
                 endpoint,
                 json=payload,
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 timeout=timeout_wait,
             )
             response.raise_for_status()

@@ -533,3 +533,100 @@ def test_build_settings_config_skips_skills_for_langgraph(monkeypatch, pi_worksp
     settings = pac.build_settings_config()
     assert "skills" not in settings
     assert pac.orchestrator_is_pi() is False
+
+
+def test_huggingface_provider_in_models_config(tmp_path, monkeypatch, pi_workspace):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    monkeypatch.delenv("AGENT_HF_BASE_URL", raising=False)
+    monkeypatch.delenv("AGENT_HF_MODEL_ID", raising=False)
+    monkeypatch.setenv("AGENT_CODING_AGENT_DIR", str(tmp_path / "agent"))
+
+    import importlib
+
+    importlib.reload(pac)
+
+    models = pac.build_models_config()
+    hf = models["providers"][pac.PROVIDER_HF]
+    assert hf["baseUrl"] == "https://router.huggingface.co/v1"
+    assert hf["api"] == "openai-completions"
+    assert hf["apiKey"] == "$HF_TOKEN"
+    assert hf["models"][0]["id"] == "meta-models/Muse-Glimmer-1.5-30B"
+
+
+def test_resolve_hf_base_url_appends_v1(monkeypatch):
+    monkeypatch.setenv("AGENT_HF_BASE_URL", "https://router.huggingface.co")
+    assert pac.resolve_hf_base_url() == "https://router.huggingface.co/v1"
+    monkeypatch.setenv("AGENT_HF_BASE_URL", "https://router.huggingface.co/v1/")
+    assert pac.resolve_hf_base_url() == "https://router.huggingface.co/v1"
+
+
+def test_hf_model_id_runtime_override(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    monkeypatch.setenv("AGENT_HF_MODEL_ID", "org/other-model")
+    assert pac.hf_model_id() == "org/other-model"
+    assert pac.models_for_provider(pac.PROVIDER_HF) == ["org/other-model"]
+
+
+def test_normalize_provider_maps_hf_aliases(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    assert pac.normalize_provider("hf") == pac.PROVIDER_HF
+    assert pac.normalize_provider("huggingface") == pac.PROVIDER_HF
+    assert pac.normalize_provider("Hugging Face") == pac.PROVIDER_HF
+
+
+def test_get_default_provider_accepts_huggingface(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    monkeypatch.setenv("AGENT_DEFAULT_PROVIDER", "huggingface")
+    assert pac.get_default_provider() == pac.PROVIDER_HF
+
+
+def test_normalize_backend_model_accepts_custom_hf_id(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    assert pac.normalize_backend_model("huggingface", "org/custom-model") == (
+        "org/custom-model"
+    )
+
+
+def test_resolved_default_model_hf_uses_runtime_env(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    monkeypatch.setenv("AGENT_DEFAULT_PROVIDER", "huggingface")
+    monkeypatch.setenv("AGENT_DEFAULT_MODEL", "org/runtime-model")
+    assert pac.resolved_default_model(pac.PROVIDER_HF) == "org/runtime-model"
+
+
+def test_write_runtime_config_persists_hf_model(tmp_path, monkeypatch, pi_workspace):
+    agent_dir = tmp_path / "agent"
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    monkeypatch.setenv("AGENT_CODING_AGENT_DIR", str(agent_dir))
+    monkeypatch.setenv("AGENT_DEFAULT_PROVIDER", "huggingface")
+
+    pac.write_runtime_config(
+        agent_dir=agent_dir,
+        default_provider="huggingface",
+        default_model="org/custom-hf-model",
+    )
+
+    assert os.environ["AGENT_DEFAULT_PROVIDER"] == "huggingface"
+    assert os.environ["AGENT_HF_MODEL_ID"] == "org/custom-hf-model"
+    assert pac.models_for_provider(pac.PROVIDER_HF) == ["org/custom-hf-model"]
+
+    import json
+
+    models = json.loads((agent_dir / "models.json").read_text(encoding="utf-8"))
+    hf_models = models["providers"]["huggingface"]["models"]
+    assert hf_models[0]["id"] == "org/custom-hf-model"
+
+    settings = json.loads((agent_dir / "settings.json").read_text(encoding="utf-8"))
+    assert settings["defaultProvider"] == "huggingface"
+    assert settings["defaultModel"] == "org/custom-hf-model"
+
+
+def test_credential_status_markdown_hf_shows_token_and_router(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    monkeypatch.setenv("AGENT_ORCHESTRATOR", "pi")
+    monkeypatch.setenv("HF_TOKEN", "hf_test_token")
+    monkeypatch.delenv("_HF_TOKEN_FROM_UI", raising=False)
+
+    text = pac.credential_status_markdown(provider="huggingface")
+    assert "HF token `set" in text
+    assert "router.huggingface.co/v1" in text

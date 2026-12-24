@@ -96,6 +96,8 @@ from tools.config import (
     VLM_MAX_IMAGE_SIZE,
     VLM_MIN_DPI,
     VLM_MIN_IMAGE_SIZE,
+    get_inference_server_api_key,
+    is_huggingface_router_url,
 )
 from tools.helper_functions import (
     assert_transformers_pp_ocrv6_support,
@@ -1537,7 +1539,13 @@ def _fetch_inference_server_loaded_model_id(
         if cached:
             return cached
     try:
-        resp = requests.get(f"{str(api_url).rstrip('/')}/v1/models", timeout=timeout)
+        headers = {}
+        api_key = get_inference_server_api_key()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        resp = requests.get(
+            f"{str(api_url).rstrip('/')}/v1/models", timeout=timeout, headers=headers
+        )
         resp.raise_for_status()
         data = resp.json()
         models = data.get("data") if isinstance(data, dict) else None
@@ -1582,6 +1590,7 @@ def _call_inference_server_vlm_api(
     use_llama_swap: bool = USE_LLAMA_SWAP,
     disable_thinking: bool = INFERENCE_SERVER_DISABLE_THINKING,
     apply_aspect_ratio_padding: bool = True,
+    api_key: str = None,
 ) -> Tuple[str, int, int, int, int, Optional[str]]:
     """
     Calls a inference-server API endpoint with an image and text prompt.
@@ -1632,6 +1641,9 @@ def _call_inference_server_vlm_api(
         )
     if timeout is None:
         timeout = INFERENCE_SERVER_TIMEOUT
+    if api_key is None:
+        api_key = get_inference_server_api_key()
+    hf_router = is_huggingface_router_url(api_url)
 
     # Pad image so aspect ratio <= VLM_MAX_ASPECT_RATIO; hybrid crops can be very long/thin
     if apply_aspect_ratio_padding:
@@ -1667,9 +1679,17 @@ def _call_inference_server_vlm_api(
         "stream": stream,
     }
 
-    # Add model name if specified and use llama-swap
-    if model_name and use_llama_swap:
+    # Add model name if specified and use llama-swap. The Hugging Face router
+    # always requires an explicit model id, regardless of llama-swap.
+    if model_name and (use_llama_swap or hf_router):
         payload["model"] = model_name
+    elif hf_router and not model_name:
+        raise ValueError(
+            "model_name is required when calling the Hugging Face inference "
+            "router. Set DEFAULT_INFERENCE_SERVER_VLM_MODEL / "
+            "INFERENCE_SERVER_MODEL_NAME to the HF model id "
+            "(e.g. 'meta-models/Muse-Glimmer-1.5-30B')."
+        )
 
     # Disable thinking for Qwen3/Qwen3.5 models served by vLLM. vLLM applies the chat template
     # server-side and honours enable_thinking=False via chat_template_kwargs, which is the exact
@@ -1707,6 +1727,24 @@ def _call_inference_server_vlm_api(
         payload["presence_penalty"] = 1.0  # Penalty for token presence.
         payload["repeat_penalty"] = 1.0  # No penalty for deterministic
 
+    if hf_router:
+        # The Hugging Face router is strictly OpenAI-compatible: drop
+        # llama.cpp/vLLM-specific sampling fields (kept: messages, model, stream,
+        # temperature, top_p, max_tokens, seed).
+        for _key in (
+            "do_sample",
+            "min_p",
+            "top_k",
+            "repeat_penalty",
+            "presence_penalty",
+            "chat_template_kwargs",
+        ):
+            payload.pop(_key, None)
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
     endpoint = f"{api_url}/v1/chat/completions"
 
     # Retry logic: try up to 5 times for connection errors
@@ -1720,7 +1758,7 @@ def _call_inference_server_vlm_api(
                 response = requests.post(
                     endpoint,
                     json=payload,
-                    headers={"Content-Type": "application/json"},
+                    headers=headers,
                     stream=True,
                     timeout=timeout,
                 )
@@ -1888,7 +1926,7 @@ def _call_inference_server_vlm_api(
                 response = requests.post(
                     endpoint,
                     json=payload,
-                    headers={"Content-Type": "application/json"},
+                    headers=headers,
                     timeout=timeout,
                 )
                 response.raise_for_status()

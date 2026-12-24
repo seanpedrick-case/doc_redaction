@@ -115,6 +115,32 @@ def _build_llm():
         return ChatGoogleGenerativeAI(
             model=model_id, google_api_key=os.environ.get("GEMINI_API_KEY")
         )
+    if provider in {"huggingface", "hf"}:
+        # Hugging Face inference router (OpenAI-compatible, HF-token auth).
+        raw_url = (
+            (os.environ.get("AGENT_HF_BASE_URL") or "https://router.huggingface.co/v1")
+            .strip()
+            .rstrip("/")
+        )
+        base_url = raw_url if raw_url.endswith("/v1") else f"{raw_url}/v1"
+        model_id = (
+            os.environ.get("AGENT_HF_MODEL_ID")
+            or os.environ.get("AGENT_DEFAULT_MODEL")
+            or "meta-models/Muse-Glimmer-1.5-30B"
+        ).strip()
+        from redaction_langgraph.message_context import langgraph_max_output_tokens
+
+        return ChatOpenAI(
+            base_url=base_url,
+            api_key=(
+                os.environ.get("HF_TOKEN")
+                or os.environ.get("OPENAI_API_KEY")
+                or "not-needed"
+            ),
+            model=model_id,
+            temperature=0.2,
+            max_tokens=langgraph_max_output_tokens(),
+        )
 
     base_url = (
         os.environ.get("AGENT_LLAMA_BASE_URL") or "http://127.0.0.1:8080/v1"

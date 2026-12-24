@@ -64,6 +64,7 @@ def _apply_retry_settings(
     use_long_delays = (
         provider == PROVIDER_GEMINI
         or provider == PROVIDER_BEDROCK
+        or provider == PROVIDER_HF
         or is_hf_space_profile()
         or is_aws_ecs_profile()
     )
@@ -101,11 +102,13 @@ def _apply_retry_settings(
 PROVIDER_LLAMA = "llama-cpp"
 PROVIDER_GEMINI = "google-gemini"
 PROVIDER_BEDROCK = "amazon-bedrock"
+PROVIDER_HF = "huggingface"
 
 PROVIDER_LABELS: dict[str, str] = {
     PROVIDER_LLAMA: "Local (llama-cpp)",
     PROVIDER_GEMINI: "Gemini",
     PROVIDER_BEDROCK: "AWS Bedrock",
+    PROVIDER_HF: "Hugging Face",
 }
 
 # Pi RPC ``get_state`` provider ids (e.g. ``google``) → canonical config ids.
@@ -114,6 +117,7 @@ _PI_RPC_PROVIDER_ALIASES: dict[str, str] = {
     "gemini": PROVIDER_GEMINI,
     "bedrock": PROVIDER_BEDROCK,
     "llama": PROVIDER_LLAMA,
+    "hf": PROVIDER_HF,
 }
 
 
@@ -168,6 +172,28 @@ LLAMA_MODEL_ID = os.environ.get("AGENT_LLAMA_MODEL_ID", "unsloth/Qwen3.6-27B-MTP
 LLAMA_CONTEXT = int(os.environ.get("AGENT_LLAMA_CONTEXT_WINDOW", "114688"))
 LLAMA_MAX_TOKENS = int(os.environ.get("AGENT_LLAMA_MAX_TOKENS", "32768"))
 
+
+def resolve_hf_base_url() -> str:
+    """OpenAI-compatible base URL for the Hugging Face inference router (includes /v1).
+
+    Reads ``AGENT_HF_BASE_URL`` at call time so per-run overrides apply.
+    """
+    raw = (os.environ.get("AGENT_HF_BASE_URL") or "").strip().rstrip("/")
+    if raw:
+        return raw if raw.endswith("/v1") else f"{raw}/v1"
+    return "https://router.huggingface.co/v1"
+
+
+HF_MODEL_ID = os.environ.get("AGENT_HF_MODEL_ID", "meta-models/Muse-Glimmer-1.5-30B")
+HF_CONTEXT = int(os.environ.get("AGENT_HF_CONTEXT_WINDOW", "262144"))
+HF_MAX_TOKENS = int(os.environ.get("AGENT_HF_MAX_TOKENS", "32768"))
+
+
+def hf_model_id() -> str:
+    """Active HF router model id (runtime ``AGENT_HF_MODEL_ID`` or startup default)."""
+    return (os.environ.get("AGENT_HF_MODEL_ID") or HF_MODEL_ID).strip() or HF_MODEL_ID
+
+
 GEMINI_MODELS: tuple[tuple[str, str, int, bool], ...] = (
     ("gemini-flash-lite-latest", "Gemini Flash Lite", 1048576, False),
     ("gemini-flash-latest", "Gemini Flash", 1048576, True),
@@ -195,12 +221,14 @@ PROVIDER_MODELS: dict[str, list[str]] = {
     PROVIDER_LLAMA: [LLAMA_MODEL_ID],
     PROVIDER_GEMINI: [model_id for model_id, _, _, _ in GEMINI_MODELS],
     PROVIDER_BEDROCK: [model_id for model_id, _, _, _ in BEDROCK_MODELS],
+    PROVIDER_HF: [HF_MODEL_ID],
 }
 
 DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
     PROVIDER_LLAMA: LLAMA_MODEL_ID,
     PROVIDER_GEMINI: GEMINI_MODELS[0][0],  # Gemini Flash Lite
     PROVIDER_BEDROCK: "anthropic.claude-sonnet-4-6",
+    PROVIDER_HF: HF_MODEL_ID,
 }
 
 
@@ -227,6 +255,7 @@ def _catalog_contains_model(model_id: str, provider: str) -> bool:
 _env_default_model = (os.environ.get("AGENT_DEFAULT_MODEL") or "").strip()
 if _env_default_model and (
     DEFAULT_PROVIDER == PROVIDER_LLAMA
+    or DEFAULT_PROVIDER == PROVIDER_HF
     or _catalog_contains_model(_env_default_model, DEFAULT_PROVIDER)
 ):
     DEFAULT_MODEL = _env_default_model
@@ -257,10 +286,15 @@ def resolved_default_model(provider: str, *, override: str | None = None) -> str
         if normalized == PROVIDER_LLAMA:
             if active_provider == PROVIDER_LLAMA:
                 return env_model
+        elif normalized == PROVIDER_HF:
+            if active_provider == PROVIDER_HF:
+                return env_model
         elif _catalog_contains_model(env_model, normalized):
             return env_model
     if normalized == PROVIDER_LLAMA:
         return llama_model_id()
+    if normalized == PROVIDER_HF:
+        return hf_model_id()
     return DEFAULT_MODEL_BY_PROVIDER.get(normalized, LLAMA_MODEL_ID)
 
 
@@ -269,13 +303,14 @@ def normalize_backend_model(provider: str, model_id: str | None) -> str:
     Resolve a UI/backend model selection to a concrete model id.
 
     llama-cpp accepts any non-empty id (llama-swap / custom OpenAI model names).
+    huggingface accepts any non-empty id (the router serves many HF repo ids).
     Other providers must match the static catalog.
     """
     normalized = normalize_provider(provider)
     model = (model_id or default_model_for_provider(normalized)).strip()
     if not model:
         return default_model_for_provider(normalized)
-    if normalized == PROVIDER_LLAMA:
+    if normalized == PROVIDER_LLAMA or normalized == PROVIDER_HF:
         return model
     if model in models_for_provider(normalized):
         return model
@@ -326,6 +361,37 @@ def _llama_provider() -> dict[str, Any]:
                 context_window=LLAMA_CONTEXT,
                 max_tokens=LLAMA_MAX_TOKENS,
                 reasoning=False,
+            )
+        ],
+    }
+
+
+def _huggingface_provider() -> dict[str, Any]:
+    """Hugging Face inference router (https://router.huggingface.co/v1).
+
+    OpenAI-compatible endpoint authenticated with the HF token; Pi resolves
+    ``$HF_TOKEN`` from the environment at request time (same interpolation as
+    the Gemini provider). ``apply_session_credentials`` / the UI HF-token field
+    populate that env var.
+    """
+    model_id = hf_model_id()
+    return {
+        "baseUrl": resolve_hf_base_url(),
+        "api": "openai-completions",
+        "apiKey": "$HF_TOKEN",
+        "compat": {
+            "supportsDeveloperRole": False,
+            "supportsReasoningEffort": False,
+            "supportsUsageInStreaming": False,
+            "maxTokensField": "max_tokens",
+        },
+        "models": [
+            _model_entry(
+                model_id,
+                f"Hugging Face ({model_id})",
+                context_window=HF_CONTEXT,
+                max_tokens=HF_MAX_TOKENS,
+                reasoning=True,
             )
         ],
     }
@@ -615,6 +681,7 @@ def build_models_config() -> dict[str, Any]:
             PROVIDER_LLAMA: _llama_provider(),
             PROVIDER_GEMINI: _gemini_provider(),
             PROVIDER_BEDROCK: _bedrock_provider(),
+            PROVIDER_HF: _huggingface_provider(),
         }
     }
 
@@ -724,7 +791,7 @@ def build_settings_config(
     if (
         is_hf_space_profile()
         or is_aws_ecs_profile()
-        or provider in (PROVIDER_GEMINI, PROVIDER_BEDROCK)
+        or provider in (PROVIDER_GEMINI, PROVIDER_BEDROCK, PROVIDER_HF)
     ):
         _apply_retry_settings(settings, provider=provider)
     if orchestrator_is_pi():
@@ -750,6 +817,8 @@ def write_runtime_config(
         os.environ["AGENT_DEFAULT_MODEL"] = model
         if provider == PROVIDER_LLAMA:
             os.environ["AGENT_LLAMA_MODEL_ID"] = model
+        if provider == PROVIDER_HF:
+            os.environ["AGENT_HF_MODEL_ID"] = model
 
     target = Path(agent_dir or resolve_agent_dir())
     target.mkdir(parents=True, exist_ok=True)
@@ -781,6 +850,8 @@ def models_for_provider(provider: str) -> list[str]:
         return list(PROVIDER_MODELS[PROVIDER_GEMINI])
     if provider == PROVIDER_LLAMA:
         return [llama_model_id()]
+    if provider == PROVIDER_HF:
+        return [hf_model_id()]
     return list(PROVIDER_MODELS.get(provider, PROVIDER_MODELS[PROVIDER_LLAMA]))
 
 
@@ -951,6 +1022,11 @@ def credential_status_markdown(*, provider: str | None = None) -> str:
         return (
             f"**Credentials:** local llama-cpp at `{LLAMA_BASE_URL}` "
             f"(no API key; AWS/Gemini not used for agentic orchestration)"
+        )
+    if active == PROVIDER_HF:
+        return (
+            f"**Credentials:** HF token `{_hf_token_status()}` · "
+            f"router `{resolve_hf_base_url()}`"
         )
     if active == PROVIDER_GEMINI:
         gemini = (
