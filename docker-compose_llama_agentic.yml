@@ -302,7 +302,7 @@ services:
       - -hf
       - unsloth/Qwen3.8-27B-GGUF
       - --hf-file
-      - Qwen3.8-27B-UD-Q6_K_XL.gguf
+      - Qwen3.8-27B-UD-Q4_K_XL.gguf
       - --mmproj-url
       - https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/mmproj-BF16.gguf
       - --n-gpu-layers

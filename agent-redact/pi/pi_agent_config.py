@@ -234,11 +234,11 @@ DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
 
 def get_default_provider() -> str:
     """Current default Pi provider (reads ``AGENT_DEFAULT_PROVIDER`` from env each call)."""
-    if is_hf_space_profile():
-        return PROVIDER_GEMINI
     raw = (os.environ.get("AGENT_DEFAULT_PROVIDER") or "").strip()
     if raw in PROVIDER_MODELS:
         return raw
+    if is_hf_space_profile():
+        return PROVIDER_GEMINI
     if is_aws_ecs_profile():
         return PROVIDER_BEDROCK
     return PROVIDER_LLAMA
@@ -675,7 +675,14 @@ def _bedrock_provider() -> dict[str, Any]:
 
 def build_models_config() -> dict[str, Any]:
     if is_hf_space_profile():
-        return {"providers": {PROVIDER_GEMINI: _gemini_provider()}}
+        # Spaces default to Gemini but can also select the HF inference router
+        # (HF_TOKEN is injected automatically as a Space secret).
+        return {
+            "providers": {
+                PROVIDER_GEMINI: _gemini_provider(),
+                PROVIDER_HF: _huggingface_provider(),
+            }
+        }
     return {
         "providers": {
             PROVIDER_LLAMA: _llama_provider(),
@@ -846,12 +853,12 @@ def write_runtime_config(
 
 
 def models_for_provider(provider: str) -> list[str]:
-    if is_hf_space_profile():
-        return list(PROVIDER_MODELS[PROVIDER_GEMINI])
     if provider == PROVIDER_LLAMA:
         return [llama_model_id()]
     if provider == PROVIDER_HF:
         return [hf_model_id()]
+    if is_hf_space_profile():
+        return list(PROVIDER_MODELS[PROVIDER_GEMINI])
     return list(PROVIDER_MODELS.get(provider, PROVIDER_MODELS[PROVIDER_LLAMA]))
 
 
@@ -1008,6 +1015,11 @@ def credential_status_markdown(*, provider: str | None = None) -> str:
             f"(AgentCore orchestration)  \n"
             f"**Redaction tools call:** `{backend}` (sent to runtime each invoke)"
         )
+    if active == PROVIDER_HF:
+        return (
+            f"**Credentials:** HF token `{_hf_token_status()}` · "
+            f"router `{resolve_hf_base_url()}`"
+        )
     if is_hf_space_profile():
         gemini = (
             "set"
@@ -1023,11 +1035,6 @@ def credential_status_markdown(*, provider: str | None = None) -> str:
             f"**Credentials:** local llama-cpp at `{LLAMA_BASE_URL}` "
             f"(no API key; AWS/Gemini not used for agentic orchestration)"
         )
-    if active == PROVIDER_HF:
-        return (
-            f"**Credentials:** HF token `{_hf_token_status()}` · "
-            f"router `{resolve_hf_base_url()}`"
-        )
     if active == PROVIDER_GEMINI:
         gemini = (
             "set"
@@ -1041,7 +1048,7 @@ def credential_status_markdown(*, provider: str | None = None) -> str:
 
 def provider_choices() -> list[str]:
     if is_hf_space_profile():
-        return [PROVIDER_GEMINI]
+        return [PROVIDER_GEMINI, PROVIDER_HF]
     return list(PROVIDER_LABELS.keys())
 
 

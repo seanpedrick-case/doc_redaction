@@ -630,3 +630,52 @@ def test_credential_status_markdown_hf_shows_token_and_router(monkeypatch):
     text = pac.credential_status_markdown(provider="huggingface")
     assert "HF token `set" in text
     assert "router.huggingface.co/v1" in text
+
+
+def test_hf_space_provider_choices_include_huggingface(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "hf-space")
+    assert pac.provider_choices() == [pac.PROVIDER_GEMINI, pac.PROVIDER_HF]
+
+
+def test_hf_space_models_config_includes_hf_provider(
+    tmp_path, monkeypatch, pi_workspace
+):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "hf-space")
+    monkeypatch.delenv("AGENT_HF_BASE_URL", raising=False)
+    monkeypatch.delenv("AGENT_HF_MODEL_ID", raising=False)
+    monkeypatch.setenv("AGENT_CODING_AGENT_DIR", str(tmp_path / "agent"))
+
+    models = pac.build_models_config()
+    assert set(models["providers"]) == {pac.PROVIDER_GEMINI, pac.PROVIDER_HF}
+    hf = models["providers"][pac.PROVIDER_HF]
+    assert hf["baseUrl"] == "https://router.huggingface.co/v1"
+    assert hf["apiKey"] == "$HF_TOKEN"
+
+
+def test_hf_space_models_for_provider(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "hf-space")
+    monkeypatch.setenv("AGENT_HF_MODEL_ID", "org/space-model")
+    assert pac.models_for_provider(pac.PROVIDER_HF) == ["org/space-model"]
+    assert pac.models_for_provider(pac.PROVIDER_GEMINI) == list(
+        pac.PROVIDER_MODELS[pac.PROVIDER_GEMINI]
+    )
+
+
+def test_get_default_provider_hf_space_env_override(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "hf-space")
+    monkeypatch.delenv("AGENT_DEFAULT_PROVIDER", raising=False)
+    assert pac.get_default_provider() == pac.PROVIDER_GEMINI
+    monkeypatch.setenv("AGENT_DEFAULT_PROVIDER", "huggingface")
+    assert pac.get_default_provider() == pac.PROVIDER_HF
+
+
+def test_credential_status_markdown_hf_space_hf_provider(monkeypatch):
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "hf-space")
+    monkeypatch.setenv("AGENT_ORCHESTRATOR", "pi")
+    monkeypatch.setenv("HF_TOKEN", "hf_test_token")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    text = pac.credential_status_markdown(provider="huggingface")
+    assert "router.huggingface.co/v1" in text
+    assert "Gemini `" not in text

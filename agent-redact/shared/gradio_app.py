@@ -74,6 +74,8 @@ from output_files import (
 )
 from pi_agent_config import (
     LLAMA_BASE_URL,
+    PROVIDER_GEMINI,
+    PROVIDER_HF,
     PROVIDER_LLAMA,
     apply_session_credentials,
     configure_aws_credentials,
@@ -914,10 +916,17 @@ def _finalize_assistant_chat(
 
 
 def _gemini_key_error() -> str | None:
-    if IS_HF_SPACE and not gemini_api_key_configured():
+    # Only the Gemini provider needs a Gemini key; the HF router provider
+    # authenticates with HF_TOKEN (injected automatically on Spaces).
+    if (
+        IS_HF_SPACE
+        and normalize_provider(get_default_provider()) == PROVIDER_GEMINI
+        and not gemini_api_key_configured()
+    ):
         return (
             "**Gemini API key required.** Paste your key in **Agent backend** and click "
-            "**Apply backend** before chatting or starting a redaction task."
+            "**Apply backend** before chatting or starting a redaction task "
+            "(or select the Hugging Face provider and apply that instead)."
         )
     return None
 
@@ -1428,10 +1437,19 @@ def _session_summary(client: AgentRuntime) -> str:
     )
 
 
+def _hf_token_box_visible(provider: str) -> bool:
+    """HF token box shows on HF Space (redaction backend auth) or when the
+    Hugging Face router provider is selected for orchestration."""
+    return IS_HF_SPACE or normalize_provider(provider) == PROVIDER_HF
+
+
 def _backend_model_choices_update(provider: str):
     normalized = normalize_provider(provider)
     models = models_for_provider(normalized)
-    return gr.update(choices=models, value=default_model_for_provider(normalized))
+    return (
+        gr.update(choices=models, value=default_model_for_provider(normalized)),
+        gr.update(visible=_hf_token_box_visible(normalized)),
+    )
 
 
 def apply_backend(
@@ -3223,10 +3241,10 @@ def build_ui():
                             ),
                         )
                         hf_token = gr.Textbox(
-                            label="HF token for redaction space (optional, needed for private spaces)",
+                            label="HF token (HF router orchestrator / private redaction space)",
                             type="password",
-                            placeholder="Uses HF_TOKEN Space secret if empty",
-                            visible=IS_HF_SPACE,
+                            placeholder="Uses HF_TOKEN env / Space secret if empty",
+                            visible=_hf_token_box_visible(get_default_provider()),
                         )
                         with gr.Accordion(
                             "AWS credentials (optional)",
@@ -3558,13 +3576,12 @@ def build_ui():
             api_visibility="undocumented",
         )
 
-        if not IS_HF_SPACE:
-            backend_provider.change(
-                _backend_model_choices_update,
-                inputs=[backend_provider],
-                outputs=[backend_model],
-                api_visibility="undocumented",
-            )
+        backend_provider.change(
+            _backend_model_choices_update,
+            inputs=[backend_provider],
+            outputs=[backend_model, hf_token],
+            api_visibility="undocumented",
+        )
         apply_backend_btn.click(
             apply_backend,
             inputs=[
