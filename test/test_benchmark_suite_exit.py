@@ -19,6 +19,22 @@ from run_benchmark_suite import (  # noqa: E402
 )
 
 
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _preserve_hf_base_url(monkeypatch):
+    """Contain AGENT_HF_BASE_URL side effects within this file.
+
+    ``_apply_llm_base_url_env`` (and ``main`` with ``--llm-base-url``) now also
+    sets ``AGENT_HF_BASE_URL`` directly in ``os.environ``; without this fixture
+    those writes leak into later test files (e.g. test_pi_agent_config.py).
+    ``monkeypatch.delenv`` registers a teardown that restores the original
+    value (or deletes the key when it was originally unset).
+    """
+    monkeypatch.delenv("AGENT_HF_BASE_URL", raising=False)
+
+
 def test_apply_qa_outcome_poor_score_technical_zero():
     rec: dict = {"exit_code": 1}
     _apply_qa_outcome(

@@ -1,10 +1,36 @@
 """Local transformers LLM model-choice mapping tests (tools/config.py)."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# Folder env vars that tools/config.py validates at import time, raising when a
+# value points outside the app directory. Other tests in the suite leak such
+# vars into os.environ (e.g. bootstrap tests pointing them at pytest tmp dirs),
+# so the probe subprocess must not inherit them.
+_FOLDER_ENV_VARS = frozenset(
+    {
+        "CONFIG_FOLDER",
+        "OUTPUT_FOLDER",
+        "INPUT_FOLDER",
+        "GRADIO_TEMP_DIR",
+        "MPLCONFIGDIR",
+        "FEEDBACK_LOGS_FOLDER",
+        "ACCESS_LOGS_FOLDER",
+        "USAGE_LOGS_FOLDER",
+        "TESSERACT_DATA_FOLDER",
+        "POPPLER_FOLDER",
+        "MODEL_CACHE_PATH",
+        "PADDLE_MODEL_PATH",
+        "PADDLE_FONT_PATH",
+        "SPACY_MODEL_PATH",
+        "SESSION_SECURITY_LOG_FOLDER",
+        "DIRECT_MODE_OUTPUT_DIR",
+    }
+)
 
 
 def _run_config_probe(env_overrides: dict) -> subprocess.CompletedProcess:
@@ -12,22 +38,28 @@ def _run_config_probe(env_overrides: dict) -> subprocess.CompletedProcess:
 
     A subprocess is used so the module-level mapping chain in tools/config.py
     re-runs with the probed model choice without polluting the pytest process.
+    Validated folder env vars are scrubbed from the inherited environment so
+    values leaked by other tests cannot make the tools.config import raise.
     """
-    lines = ["import os"]
-    for key, value in env_overrides.items():
-        lines.append(f"os.environ[{key!r}] = {value!r}")
-    lines.append("import tools.config as c")
+    lines = ["import tools.config as c"]
     lines.append(
         "print('PROBE:', c.LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE,"
         " c.LOCAL_TRANSFORMERS_LLM_PII_REPO_ID, c.MULTIMODAL_PROMPT_FORMAT,"
         " sep='|')"
     )
+    probe_env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _FOLDER_ENV_VARS
+    }
+    probe_env.update(env_overrides)
     return subprocess.run(
         [sys.executable, "-c", "\n".join(lines)],
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
         timeout=180,
+        env=probe_env,
     )
 
 

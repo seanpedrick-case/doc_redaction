@@ -626,6 +626,8 @@ def test_credential_status_markdown_hf_shows_token_and_router(monkeypatch):
     monkeypatch.setenv("AGENT_ORCHESTRATOR", "pi")
     monkeypatch.setenv("HF_TOKEN", "hf_test_token")
     monkeypatch.delenv("_HF_TOKEN_FROM_UI", raising=False)
+    # Assert the default router URL: ignore any ambient/leaked AGENT_HF_BASE_URL.
+    monkeypatch.delenv("AGENT_HF_BASE_URL", raising=False)
 
     text = pac.credential_status_markdown(provider="huggingface")
     assert "HF token `set" in text
@@ -675,6 +677,8 @@ def test_credential_status_markdown_hf_space_hf_provider(monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "hf_test_token")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    # Assert the default router URL: ignore any ambient/leaked AGENT_HF_BASE_URL.
+    monkeypatch.delenv("AGENT_HF_BASE_URL", raising=False)
 
     text = pac.credential_status_markdown(provider="huggingface")
     assert "router.huggingface.co/v1" in text
