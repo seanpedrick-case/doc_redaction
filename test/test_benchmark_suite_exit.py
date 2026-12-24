@@ -10,6 +10,7 @@ _EVAL = _REPO / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
+import pytest  # noqa: E402
 from run_benchmark_suite import (  # noqa: E402
     _accumulate_surface_outcome,
     _apply_gradio_url_env,
@@ -17,6 +18,19 @@ from run_benchmark_suite import (  # noqa: E402
     _apply_qa_outcome,
     _env_default,
 )
+
+
+@pytest.fixture(autouse=True)
+def _preserve_hf_base_url(monkeypatch):
+    """Contain AGENT_HF_BASE_URL side effects within this file.
+
+    ``_apply_llm_base_url_env`` (and ``main`` with ``--llm-base-url``) now also
+    sets ``AGENT_HF_BASE_URL`` directly in ``os.environ``; without this fixture
+    those writes leak into later test files (e.g. test_pi_agent_config.py).
+    ``monkeypatch.delenv`` registers a teardown that restores the original
+    value (or deletes the key when it was originally unset).
+    """
+    monkeypatch.delenv("AGENT_HF_BASE_URL", raising=False)
 
 
 def test_apply_qa_outcome_poor_score_technical_zero():
@@ -425,6 +439,7 @@ def test_apply_provider_env_aligns_llama_model_id(monkeypatch) -> None:
 
     fake = types.ModuleType("pi_agent_config")
     fake.PROVIDER_LLAMA = "llama-cpp"
+    fake.PROVIDER_HF = "huggingface"
     fake.normalize_provider = lambda p: (p or "").strip().lower()  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pi_agent_config", fake)
     monkeypatch.delenv("AGENT_DEFAULT_PROVIDER", raising=False)
@@ -440,3 +455,86 @@ def test_apply_provider_env_aligns_llama_model_id(monkeypatch) -> None:
     rar._apply_provider_env("amazon-bedrock", "amazon.nova-pro-v1:0")
     assert "AGENT_LLAMA_MODEL_ID" not in os.environ
     assert os.environ["AGENT_DEFAULT_MODEL"] == "amazon.nova-pro-v1:0"
+
+
+def test_apply_provider_env_aligns_hf_model_id(monkeypatch) -> None:
+    import os
+    import types
+
+    import run_agent_regression as rar
+
+    fake = types.ModuleType("pi_agent_config")
+    fake.PROVIDER_LLAMA = "llama-cpp"
+    fake.PROVIDER_HF = "huggingface"
+    fake.normalize_provider = lambda p: (p or "").strip().lower()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pi_agent_config", fake)
+    monkeypatch.delenv("AGENT_DEFAULT_PROVIDER", raising=False)
+    monkeypatch.delenv("AGENT_DEFAULT_MODEL", raising=False)
+    monkeypatch.delenv("AGENT_HF_MODEL_ID", raising=False)
+    monkeypatch.delenv("AGENT_LLAMA_MODEL_ID", raising=False)
+
+    rar._apply_provider_env("huggingface", "meta-models/Muse-Glimmer-1.5-30B")
+    assert os.environ["AGENT_DEFAULT_PROVIDER"] == "huggingface"
+    assert os.environ["AGENT_DEFAULT_MODEL"] == "meta-models/Muse-Glimmer-1.5-30B"
+    assert os.environ["AGENT_HF_MODEL_ID"] == "meta-models/Muse-Glimmer-1.5-30B"
+    assert "AGENT_LLAMA_MODEL_ID" not in os.environ
+
+    # A non-HF provider must not set the HF model id.
+    monkeypatch.delenv("AGENT_HF_MODEL_ID", raising=False)
+    rar._apply_provider_env("amazon-bedrock", "amazon.nova-pro-v1:0")
+    assert "AGENT_HF_MODEL_ID" not in os.environ
+
+
+def test_apply_llm_base_url_env_sets_hf_base_url(monkeypatch) -> None:
+    import os
+
+    import run_benchmark_suite as rbs
+
+    monkeypatch.delenv("AGENT_LLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("AGENT_HF_BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPEVAL_OPENAI_BASE_URL", raising=False)
+
+    rbs._apply_llm_base_url_env("https://router.huggingface.co/v1")
+    assert os.environ["AGENT_LLAMA_BASE_URL"] == "https://router.huggingface.co/v1"
+    assert os.environ["AGENT_HF_BASE_URL"] == "https://router.huggingface.co/v1"
+
+    # None/empty is a no-op and must not clobber the existing value.
+    rbs._apply_llm_base_url_env(None)
+    assert os.environ["AGENT_HF_BASE_URL"] == "https://router.huggingface.co/v1"
+
+
+def test_apply_vlm_endpoint_env_hf_router_token_fallback(monkeypatch) -> None:
+    import os
+
+    import run_benchmark_suite as rbs
+
+    for key in (
+        "INFERENCE_SERVER_API_URL",
+        "INFERENCE_SERVER_API_KEY",
+        "HF_TOKEN",
+        "DEFAULT_INFERENCE_SERVER_VLM_MODEL",
+        "INFERENCE_SERVER_MODEL_NAME",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    # HF router URL + HF_TOKEN set: the token is reused for the main-app
+    # inference-server routes (PII LLM / hybrid OCR).
+    monkeypatch.setenv("HF_TOKEN", "hf_test_token")
+    rbs._apply_vlm_endpoint_env("https://router.huggingface.co/v1", "org/model")
+    assert os.environ["INFERENCE_SERVER_API_URL"] == "https://router.huggingface.co"
+    assert os.environ["INFERENCE_SERVER_API_KEY"] == "hf_test_token"
+
+    # An explicitly set INFERENCE_SERVER_API_KEY wins over the fallback.
+    monkeypatch.setenv("INFERENCE_SERVER_API_KEY", "explicit-key")
+    rbs._apply_vlm_endpoint_env("https://router.huggingface.co/v1", "org/model")
+    assert os.environ["INFERENCE_SERVER_API_KEY"] == "explicit-key"
+
+    # Non-HF endpoints never receive the HF token.
+    monkeypatch.delenv("INFERENCE_SERVER_API_KEY", raising=False)
+    rbs._apply_vlm_endpoint_env("http://localhost:8004/v1", "org/model")
+    assert "INFERENCE_SERVER_API_KEY" not in os.environ
+
+    # No HF_TOKEN: no fallback key.
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    rbs._apply_vlm_endpoint_env("https://router.huggingface.co/v1", "org/model")
+    assert "INFERENCE_SERVER_API_KEY" not in os.environ

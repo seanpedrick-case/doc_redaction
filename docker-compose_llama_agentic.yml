@@ -294,7 +294,7 @@ services:
         aliases:
           - llama-inference
 
-  # Qwen 3.8 27B model setup below requires 40GB of VRAM to run. For 24GB, Change to -hf-file parameter to Qwen3.8-27B-UD-Q4_K_XL.gguf, or Qwen3.8-27B-IQ4_NL.gguf
+  # Qwen 3.8 27B model setup below requires ~28GB of VRAM to run. To fit in 24GB, try setting cache-type-k and v to "q4_0", and the chosen quant to UD-IQ4_XS.gguf
   qwen38-27b_q4_gguf:
     profiles: ["27b_38"]
     image: ghcr.io/ggml-org/llama.cpp:server-cuda13
@@ -462,7 +462,7 @@ services:
         aliases:
           - llama-inference
 
-   # Gemma 4 31B model setup below requires 40GB of VRAM to run with the following settings
+   # Gemma 4 31B model setup below requires 40GB of VRAM to run with the following settings. Reduce ub to 512 or lower, change cache-type-k and v to "q4_0".
   gemma4-31b_q4_gguf:
     profiles: ["gemma4-31b"]
     image: ghcr.io/ggml-org/llama.cpp:server-cuda13
