@@ -223,3 +223,107 @@ def test_infer_leak_likely_causes_flags_non_normalized_coords() -> None:
     ]
     causes = infer_leak_likely_causes(page_report, page_review)
     assert "coord_not_normalized" in causes
+
+
+def _write_coverage_csvs(
+    tmp_path: Path, review_rows: str, word_rows: str
+) -> tuple[Path, Path]:
+    review = tmp_path / "review.csv"
+    words = tmp_path / "words.csv"
+    review.write_text(
+        "image,page,label,color,xmin,ymin,xmax,ymax,id,text\n" + review_rows,
+        encoding="utf-8-sig",
+    )
+    words.write_text(
+        "page,word_text,word_x0,word_y0,word_x1,word_y1,line\n" + word_rows,
+        encoding="utf-8-sig",
+    )
+    return review, words
+
+
+# "Fuller" appears twice on page 1 (top and bottom); the review CSV boxes the
+# top occurrence only, unless _FULLER_BOX_BOTTOM is also included.
+_FULLER_WORDS_TOP_FIRST = (
+    "1,Fuller,0.10,0.10,0.20,0.12,1\n"
+    "1,signed,0.21,0.10,0.30,0.12,1\n"
+    "1,Fuller,0.10,0.80,0.20,0.82,30\n"
+    "1,witness,0.21,0.80,0.30,0.82,30\n"
+)
+_FULLER_WORDS_BOTTOM_FIRST = (
+    "1,Fuller,0.10,0.80,0.20,0.82,30\n"
+    "1,witness,0.21,0.80,0.30,0.82,30\n"
+    "1,Fuller,0.10,0.10,0.20,0.12,1\n"
+    "1,signed,0.21,0.10,0.30,0.12,1\n"
+)
+_FULLER_BOX_TOP = 'img.png,1,PERSON,"(0,0,0)",0.09,0.09,0.21,0.13,r1,Fuller\n'
+_FULLER_BOX_BOTTOM = 'img.png,1,PERSON,"(0,0,0)",0.09,0.79,0.21,0.83,r2,Fuller\n'
+
+
+def test_repeated_term_later_occurrence_uncovered_fails(tmp_path: Path) -> None:
+    """Every occurrence of a must-redact term is coverage-checked, not just the
+    first OCR row for that term on the page (regression test)."""
+    review, words = _write_coverage_csvs(
+        tmp_path, _FULLER_BOX_TOP, _FULLER_WORDS_TOP_FIRST
+    )
+
+    from tools.verify_redaction_coverage import verify_redaction_coverage
+
+    report = verify_redaction_coverage(
+        review, words, must_redact=["fuller"], total_pages=1
+    )
+    page1 = report.pages["1"]
+    assert report.pass_strict is False
+    assert len(page1.uncovered_terms) == 1
+    hit = page1.uncovered_terms[0]
+    assert hit.text == "Fuller"
+    assert hit.word_y0 == pytest.approx(0.80)
+
+
+def test_repeated_term_earlier_occurrence_uncovered_fails(tmp_path: Path) -> None:
+    """The coverage result must not depend on OCR row order."""
+    review, words = _write_coverage_csvs(
+        tmp_path, _FULLER_BOX_TOP, _FULLER_WORDS_BOTTOM_FIRST
+    )
+
+    from tools.verify_redaction_coverage import verify_redaction_coverage
+
+    report = verify_redaction_coverage(
+        review, words, must_redact=["fuller"], total_pages=1
+    )
+    page1 = report.pages["1"]
+    assert report.pass_strict is False
+    assert len(page1.uncovered_terms) == 1
+    assert page1.uncovered_terms[0].word_y0 == pytest.approx(0.80)
+
+
+def test_repeated_term_duplicate_ocr_row_reported_once(tmp_path: Path) -> None:
+    """Identical OCR rows for the same uncovered box are reported once."""
+    review, words = _write_coverage_csvs(
+        tmp_path,
+        _FULLER_BOX_TOP,
+        _FULLER_WORDS_TOP_FIRST + "1,Fuller,0.10,0.80,0.20,0.82,30\n",
+    )
+
+    from tools.verify_redaction_coverage import verify_redaction_coverage
+
+    report = verify_redaction_coverage(
+        review, words, must_redact=["fuller"], total_pages=1
+    )
+    assert report.pass_strict is False
+    assert len(report.pages["1"].uncovered_terms) == 1
+
+
+def test_repeated_term_all_occurrences_covered_passes(tmp_path: Path) -> None:
+    review, words = _write_coverage_csvs(
+        tmp_path,
+        _FULLER_BOX_TOP + _FULLER_BOX_BOTTOM,
+        _FULLER_WORDS_TOP_FIRST,
+    )
+
+    from tools.verify_redaction_coverage import verify_redaction_coverage
+
+    report = verify_redaction_coverage(
+        review, words, must_redact=["fuller"], total_pages=1
+    )
+    assert report.pass_strict is True
+    assert report.pages["1"].uncovered_terms == []

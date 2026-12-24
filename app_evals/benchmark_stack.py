@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Any
 
 from derive_app_eval_instructions import AppEvalRedactionSettings
 
@@ -58,7 +59,18 @@ def apply_benchmark_overrides(
     overrides: BenchmarkStackOverrides | None,
 ) -> AppEvalRedactionSettings:
     if overrides is None:
-        return settings
+        out = settings
+    else:
+        out = _apply_overrides_inner(settings, overrides)
+    if _vlm_free_ocr_route(out):
+        out = _strip_custom_vlm_entities(out)
+    return out
+
+
+def _apply_overrides_inner(
+    settings: AppEvalRedactionSettings,
+    overrides: BenchmarkStackOverrides,
+) -> AppEvalRedactionSettings:
     patch: dict[str, str] = {}
     if overrides.text_extraction_method:
         patch["text_extraction_method"] = overrides.text_extraction_method.strip()
@@ -104,6 +116,56 @@ def apply_benchmark_overrides(
     if not patch:
         return settings
     return replace(settings, **patch)
+
+
+def _vlm_free_ocr_route(settings: AppEvalRedactionSettings) -> bool:
+    """True when the effective OCR route is plain text extraction / tesseract /
+    paddle (no VLM in the loop), so CUSTOM_VLM_* entities can never be served."""
+    local = (settings.chosen_local_ocr_model or "").strip().casefold()
+    text = (settings.text_extraction_method or "").strip().casefold()
+    if any(k in local for k in ("vlm", "inference", "bedrock", "gemini", "azure")):
+        return False
+    if any(
+        k in text
+        for k in (
+            "vlm",
+            "inference server",
+            "bedrock",
+            "gemini",
+            "azure",
+            "textract",
+            "aws",
+        )
+    ):
+        return False
+    return True
+
+
+def _strip_custom_vlm_entities(
+    settings: AppEvalRedactionSettings,
+) -> AppEvalRedactionSettings:
+    """Drop CUSTOM_VLM_* entities (faces/signatures need a VLM backend) and the
+    "Face detection" Textract checkbox, which likewise connects to Bedrock VLM
+    even on a local OCR route (tools/file_redaction.py)."""
+
+    def filt(val: Any) -> list[str]:
+        return [v for v in (val or []) if not str(v).upper().startswith("CUSTOM_VLM_")]
+
+    handwrite = [
+        v
+        for v in (settings.handwrite_signature_checkbox or [])
+        if str(v).strip().casefold() != "face detection"
+    ]
+
+    return replace(
+        settings,
+        chosen_redact_entities=filt(settings.chosen_redact_entities),
+        chosen_redact_comprehend_entities=filt(
+            settings.chosen_redact_comprehend_entities
+        ),
+        chosen_llm_entities=filt(settings.chosen_llm_entities),
+        handwrite_signature_checkbox=handwrite,
+    )
 
 
 def effective_ocr_method_label(settings: AppEvalRedactionSettings) -> str:

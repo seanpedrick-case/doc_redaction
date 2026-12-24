@@ -102,6 +102,8 @@ from tools.config import (
     USE_TRANSFORMERS_VLM_MODEL_AS_LLM,
     VLM_DISABLE_QWEN3_5_THINKING,
     VLM_QWEN3_5_NOTHINK_SUFFIX,
+    get_inference_server_api_key,
+    is_huggingface_router_url,
 )
 
 
@@ -596,6 +598,20 @@ def load_model(
                     trust_remote_code=True,
                     **load_kwargs,
                 )
+            elif (
+                "muse glimmer" in local_model_type.lower()
+                or "muse-glimmer" in local_model_type.lower()
+            ):
+                # muse_glimmer is not in the AutoModelForCausalLM mapping, so load
+                # the conditional generation class explicitly.
+                print(f"Loading Muse Glimmer model from {model_id}...")
+                from transformers import MuseGlimmerForConditionalGeneration
+
+                model = MuseGlimmerForConditionalGeneration.from_pretrained(
+                    model_id,
+                    trust_remote_code=True,
+                    **load_kwargs,
+                )
             else:
                 print(f"Loading model from {model_id}...")
                 model = AutoModelForCausalLM.from_pretrained(
@@ -993,6 +1009,24 @@ def call_transformers_model(
         print("Model device:", device)
         print("Model device type:", type(device))
 
+    # Muse Glimmer controls reasoning via its chat template's reasoning_effort
+    # variable (default 'xhigh'); use the lowest effort for structured JSON output
+    # when thinking is disabled (same switch as the Qwen3.5 nothink handling).
+    _model_type = str(
+        getattr(getattr(model, "config", None), "model_type", "") or ""
+    ).lower()
+    _choice_lower = str(local_llm_task_model_choice()).lower()
+    _is_muse_glimmer = (
+        _model_type == "muse_glimmer"
+        or "muse glimmer" in _choice_lower
+        or "muse-glimmer" in _choice_lower
+    )
+    chat_template_kwargs = (
+        {"reasoning_effort": "low"}
+        if _is_muse_glimmer and VLM_DISABLE_QWEN3_5_THINKING
+        else {}
+    )
+
     try:
         # Try applying chat template with system prompt (if present)
         # Create inputs dict like VLM does - this allows model to handle device placement automatically
@@ -1002,6 +1036,7 @@ def call_transformers_model(
             add_generation_prompt=True,
             tokenize=True,
             return_tensors="pt",
+            **chat_template_kwargs,
         )
         input_ids = (
             _encoded["input_ids"].to(device)
@@ -1016,6 +1051,7 @@ def call_transformers_model(
                 conversation,
                 add_generation_prompt=True,
                 tokenize=False,
+                **chat_template_kwargs,
             )
             print(rendered)
             print("-" * 50)
@@ -1034,6 +1070,7 @@ def call_transformers_model(
                     add_generation_prompt=True,
                     tokenize=True,
                     return_tensors="pt",
+                    **chat_template_kwargs,
                 )
                 input_ids = (
                     _encoded["input_ids"].to(device)
@@ -1048,6 +1085,7 @@ def call_transformers_model(
                         user_only_conversation,
                         add_generation_prompt=True,
                         tokenize=False,
+                        **chat_template_kwargs,
                     )
                     print(rendered)
                     print("-" * 50)
@@ -1865,6 +1903,7 @@ def call_inference_server_api(
     api_url: str = "http://localhost:8080",
     model_name: str = None,
     use_llama_swap: bool = USE_LLAMA_SWAP,
+    api_key: str = None,
 ):
     """
     Calls a inference-server API endpoint with a formatted user message and system prompt,
@@ -1957,6 +1996,27 @@ def call_inference_server_api(
     if INFERENCE_SERVER_DISABLE_THINKING:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
 
+    if api_key is None:
+        api_key = get_inference_server_api_key()
+    hf_router = is_huggingface_router_url(api_url)
+    if hf_router:
+        # The Hugging Face router is strictly OpenAI-compatible: drop
+        # llama.cpp/vLLM-specific fields and require an explicit model id.
+        for _key in ("repeat_penalty", "top_k", "chat_template_kwargs"):
+            payload.pop(_key, None)
+        if not model_name:
+            raise ValueError(
+                "model_name is required when calling the Hugging Face inference "
+                "router. Set INFERENCE_SERVER_LLM_PII_MODEL_CHOICE / "
+                "DEFAULT_INFERENCE_SERVER_PII_MODEL to the HF model id "
+                "(e.g. 'meta-models/Muse-Glimmer-1.5-30B')."
+            )
+        payload["model"] = model_name
+
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
     # Determine the endpoint based on streaming preference
     if stream:
         endpoint = f"{api_url}/v1/chat/completions"
@@ -1969,7 +2029,7 @@ def call_inference_server_api(
             response = requests.post(
                 endpoint,
                 json=payload,
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 stream=True,
                 timeout=timeout_wait,
             )
@@ -2048,7 +2108,7 @@ def call_inference_server_api(
             response = requests.post(
                 endpoint,
                 json=payload,
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 timeout=timeout_wait,
             )
             response.raise_for_status()

@@ -534,3 +534,53 @@ def test_run_main_surface_model_only_flag_runs_llm_case_on_inference_server(
     direct = calls[0]["direct_mode_args"]
     assert direct["pii_detector"] == "Local inference server"
     assert direct["inference_server_pii_model"] == "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+
+
+def _settings_with_vlm_entities() -> AppEvalRedactionSettings:
+    return AppEvalRedactionSettings(
+        text_extraction_method="Local OCR model - PDFs without selectable text",
+        pii_identification_method="Local",
+        chosen_redact_entities=["PERSON", "CUSTOM_VLM_SIGNATURE", "CUSTOM_VLM_FACES"],
+        chosen_redact_comprehend_entities=["NAME", "CUSTOM_VLM_FACES"],
+    )
+
+
+def test_custom_vlm_entities_stripped_for_tesseract_route() -> None:
+    out = apply_benchmark_overrides(
+        _settings_with_vlm_entities(),
+        BenchmarkStackOverrides(chosen_local_ocr_model="tesseract"),
+    )
+    assert out.chosen_redact_entities == ["PERSON"]
+    assert out.chosen_redact_comprehend_entities == ["NAME"]
+    assert out.merged_entities() == ["NAME", "PERSON"]
+
+
+def test_custom_vlm_entities_kept_for_vlm_route() -> None:
+    out = apply_benchmark_overrides(
+        _settings_with_vlm_entities(),
+        BenchmarkStackOverrides(chosen_local_ocr_model="hybrid-paddle-vlm"),
+    )
+    assert "CUSTOM_VLM_SIGNATURE" in out.chosen_redact_entities
+    assert "CUSTOM_VLM_FACES" in out.chosen_redact_entities
+
+
+def test_custom_vlm_entities_stripped_without_overrides_when_route_is_plain() -> None:
+    base = _settings_with_vlm_entities()
+    base.chosen_local_ocr_model = "paddle"
+    out = apply_benchmark_overrides(base, None)
+    assert out.chosen_redact_entities == ["PERSON"]
+
+
+def test_face_detection_checkbox_stripped_for_tesseract_route() -> None:
+    base = _settings_with_vlm_entities()
+    base.handwrite_signature_checkbox = ["Extract handwriting", "Face detection"]
+    out = apply_benchmark_overrides(
+        base,
+        BenchmarkStackOverrides(chosen_local_ocr_model="tesseract"),
+    )
+    assert out.handwrite_signature_checkbox == ["Extract handwriting"]
+    kept = apply_benchmark_overrides(
+        base,
+        BenchmarkStackOverrides(chosen_local_ocr_model="hybrid-paddle-vlm"),
+    )
+    assert "Face detection" in (kept.handwrite_signature_checkbox or [])

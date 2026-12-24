@@ -959,3 +959,30 @@ def test_request_clarification_payload():
 
     empty = json.loads(request_clarification("", session_hash="clar-sess"))
     assert "error" in empty
+
+
+def test_verify_coverage_repeated_term_checks_every_occurrence(tmp_path):
+    """LangGraph copy of verify_redaction_coverage must check every occurrence
+    of a must-redact term on a page, not just the first OCR row (regression)."""
+    from redaction_langgraph.verify_coverage_lib import verify_redaction_coverage
+
+    review = tmp_path / "review.csv"
+    words = tmp_path / "words.csv"
+    review.write_text(
+        "image,page,label,color,xmin,ymin,xmax,ymax,id,text\n"
+        'img.png,1,PERSON,"(0,0,0)",0.09,0.09,0.21,0.13,r1,Fuller\n',
+        encoding="utf-8-sig",
+    )
+    words.write_text(
+        "page,word_text,word_x0,word_y0,word_x1,word_y1,line\n"
+        "1,Fuller,0.10,0.10,0.20,0.12,1\n"
+        "1,Fuller,0.10,0.80,0.20,0.82,30\n",
+        encoding="utf-8-sig",
+    )
+
+    report = verify_redaction_coverage(
+        review, words, must_redact=["fuller"], total_pages=1
+    )
+    assert report.pass_strict is False
+    assert len(report.pages["1"].uncovered_terms) == 1
+    assert report.pages["1"].uncovered_terms[0].word_y0 == 0.80

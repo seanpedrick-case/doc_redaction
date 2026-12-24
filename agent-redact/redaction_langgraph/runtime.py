@@ -121,6 +121,8 @@ class LangGraphAgentRuntime(AgentRuntime):
         os.environ["AGENT_DEFAULT_MODEL"] = model_id
         if provider == "llama-cpp":
             os.environ["AGENT_LLAMA_MODEL_ID"] = model_id
+        elif provider in {"huggingface", "hf"}:
+            os.environ["AGENT_HF_MODEL_ID"] = model_id
         self._graph = None
         self.start()
         return {"provider": provider, "model": model_id}
@@ -137,7 +139,8 @@ class LangGraphAgentRuntime(AgentRuntime):
             "model": {
                 "provider": os.environ.get("AGENT_DEFAULT_PROVIDER"),
                 "id": os.environ.get("AGENT_DEFAULT_MODEL")
-                or os.environ.get("AGENT_LLAMA_MODEL_ID"),
+                or os.environ.get("AGENT_LLAMA_MODEL_ID")
+                or os.environ.get("AGENT_HF_MODEL_ID"),
             },
         }
 

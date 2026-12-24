@@ -67,3 +67,34 @@ def test_render_vlm_generation_prompt_appends_suffix_if_template_leaves_think_op
         disable_thinking=True,
     )
     assert prompt.rstrip().endswith(_THINK_CLOSE)
+
+
+def test_render_vlm_generation_prompt_muse_glimmer_uses_reasoning_effort():
+    captured = {}
+
+    class MuseGlimmerProcessor:
+        def apply_chat_template(self, messages, **kwargs):
+            captured.update(kwargs)
+            return "<|start|>assistant"
+
+    prompt = render_vlm_generation_prompt(
+        MuseGlimmerProcessor(),
+        [{"role": "user", "content": "hi"}],
+        disable_thinking=True,
+    )
+    assert captured.get("reasoning_effort") == "low"
+    assert "enable_thinking" not in captured
+    assert not prompt.rstrip().endswith(_THINK_CLOSE)
+
+
+def test_render_vlm_generation_prompt_muse_glimmer_skips_qwen_think_suffix():
+    class MuseGlimmerProcessor:
+        def apply_chat_template(self, messages, **kwargs):
+            return "<|start|>assistant"
+
+    prompt = render_vlm_generation_prompt(
+        MuseGlimmerProcessor(),
+        [{"role": "user", "content": "hi"}],
+        disable_thinking=True,
+    )
+    assert _THINK_OPEN not in prompt
