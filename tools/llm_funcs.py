@@ -596,6 +596,20 @@ def load_model(
                     trust_remote_code=True,
                     **load_kwargs,
                 )
+            elif (
+                "muse glimmer" in local_model_type.lower()
+                or "muse-glimmer" in local_model_type.lower()
+            ):
+                # muse_glimmer is not in the AutoModelForCausalLM mapping, so load
+                # the conditional generation class explicitly.
+                print(f"Loading Muse Glimmer model from {model_id}...")
+                from transformers import MuseGlimmerForConditionalGeneration
+
+                model = MuseGlimmerForConditionalGeneration.from_pretrained(
+                    model_id,
+                    trust_remote_code=True,
+                    **load_kwargs,
+                )
             else:
                 print(f"Loading model from {model_id}...")
                 model = AutoModelForCausalLM.from_pretrained(
@@ -993,6 +1007,24 @@ def call_transformers_model(
         print("Model device:", device)
         print("Model device type:", type(device))
 
+    # Muse Glimmer controls reasoning via its chat template's reasoning_effort
+    # variable (default 'xhigh'); use the lowest effort for structured JSON output
+    # when thinking is disabled (same switch as the Qwen3.5 nothink handling).
+    _model_type = str(
+        getattr(getattr(model, "config", None), "model_type", "") or ""
+    ).lower()
+    _choice_lower = str(local_llm_task_model_choice()).lower()
+    _is_muse_glimmer = (
+        _model_type == "muse_glimmer"
+        or "muse glimmer" in _choice_lower
+        or "muse-glimmer" in _choice_lower
+    )
+    chat_template_kwargs = (
+        {"reasoning_effort": "low"}
+        if _is_muse_glimmer and VLM_DISABLE_QWEN3_5_THINKING
+        else {}
+    )
+
     try:
         # Try applying chat template with system prompt (if present)
         # Create inputs dict like VLM does - this allows model to handle device placement automatically
@@ -1002,6 +1034,7 @@ def call_transformers_model(
             add_generation_prompt=True,
             tokenize=True,
             return_tensors="pt",
+            **chat_template_kwargs,
         )
         input_ids = (
             _encoded["input_ids"].to(device)
@@ -1016,6 +1049,7 @@ def call_transformers_model(
                 conversation,
                 add_generation_prompt=True,
                 tokenize=False,
+                **chat_template_kwargs,
             )
             print(rendered)
             print("-" * 50)
@@ -1034,6 +1068,7 @@ def call_transformers_model(
                     add_generation_prompt=True,
                     tokenize=True,
                     return_tensors="pt",
+                    **chat_template_kwargs,
                 )
                 input_ids = (
                     _encoded["input_ids"].to(device)
@@ -1048,6 +1083,7 @@ def call_transformers_model(
                         user_only_conversation,
                         add_generation_prompt=True,
                         tokenize=False,
+                        **chat_template_kwargs,
                     )
                     print(rendered)
                     print("-" * 50)

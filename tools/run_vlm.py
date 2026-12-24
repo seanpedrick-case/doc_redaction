@@ -373,6 +373,16 @@ if SHOW_VLM_MODEL_OPTIONS is True:
             # I found that this doesn't work when using transformers
             "supports_presence_penalty": False,
         }
+        # Recommended sampling settings from the Muse Glimmer 1.5 getting-started guide
+        _MUSE_GLIMMER_FAMILY_DEFAULTS = {
+            "top_p": 0.95,
+            "top_k": 64,
+            "temperature": 1.0,
+            "repetition_penalty": 1.0,
+            "max_new_tokens": MAX_NEW_TOKENS,
+            # I found that this doesn't work when using transformers
+            "supports_presence_penalty": False,
+        }
         # print(f"Loading vision model: {SELECTED_LOCAL_TRANSFORMERS_VLM_MODEL}")
 
         # Load only the selected model based on configuration
@@ -1064,6 +1074,30 @@ if SHOW_VLM_MODEL_OPTIONS is True:
             model_default_prompt = text_read_default_prompt
             _apply_generation_family_defaults(_GEMMA4_FAMILY_DEFAULTS)
 
+        elif SELECTED_LOCAL_TRANSFORMERS_VLM_MODEL == "Muse Glimmer 1.5 30B":
+            from transformers import AutoProcessor, MuseGlimmerForConditionalGeneration
+
+            MODEL_ID = "meta-models/Muse-Glimmer-1.5-30B"
+            if OVERRIDE_VLM_REPO_ID:
+                MODEL_ID = OVERRIDE_VLM_REPO_ID
+            processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
+            load_kwargs = {
+                "attn_implementation": attn_implementation,
+                "device_map": "auto",
+                "trust_remote_code": True,
+                "config": _get_vlm_config_capped_length(MODEL_ID),
+            }
+            if quantization_config is not None:
+                load_kwargs["quantization_config"] = quantization_config
+            else:
+                load_kwargs["dtype"] = "auto"
+            model = MuseGlimmerForConditionalGeneration.from_pretrained(
+                MODEL_ID, **load_kwargs
+            ).eval()
+
+            model_default_prompt = text_read_default_prompt
+            _apply_generation_family_defaults(_MUSE_GLIMMER_FAMILY_DEFAULTS)
+
         elif SELECTED_LOCAL_TRANSFORMERS_VLM_MODEL == "None":
             model = None
             processor = None
@@ -1167,20 +1201,33 @@ def render_vlm_generation_prompt(
     if disable_thinking is None:
         disable_thinking = VLM_DISABLE_QWEN3_5_THINKING
 
+    # Muse Glimmer controls reasoning via the chat template's reasoning_effort
+    # variable (default 'xhigh') instead of Qwen-style enable_thinking, and emits
+    # reasoning on a separate 'to=self' channel rather than in <think> tags.
+    is_muse_glimmer = type(processor).__name__ == "MuseGlimmerProcessor"
+
     template_kwargs = {
         "tokenize": False,
         "add_generation_prompt": True,
     }
-    if disable_thinking:
+    if is_muse_glimmer:
+        if disable_thinking:
+            template_kwargs["reasoning_effort"] = "low"
+    elif disable_thinking:
         template_kwargs["enable_thinking"] = False
 
     try:
         prompt_full = processor.apply_chat_template(messages, **template_kwargs)
     except TypeError:
         template_kwargs.pop("enable_thinking", None)
+        template_kwargs.pop("reasoning_effort", None)
         prompt_full = processor.apply_chat_template(messages, **template_kwargs)
 
-    if disable_thinking and "</think>" not in prompt_full[-80:].lower():
+    if (
+        disable_thinking
+        and not is_muse_glimmer
+        and "</think>" not in prompt_full[-80:].lower()
+    ):
         prompt_full = prompt_full + VLM_QWEN3_5_NOTHINK_SUFFIX
     return prompt_full
 
@@ -1380,16 +1427,34 @@ def extract_text_from_image_vlm(
     # Don't force upscaling above our cap: min_pixels must not exceed max_pixels
     effective_min_pixels = min(VLM_MIN_IMAGE_SIZE, effective_max_pixels)
 
-    inputs = processor(
-        text=[prompt_full],
-        images=[image],
-        return_tensors="pt",
-        padding=True,
-        min_pixels=effective_min_pixels,
-        max_pixels=effective_max_pixels,
-        truncation=True,
-        max_length=MAX_INPUT_TOKEN_LENGTH,
-    ).to(device)
+    if type(processor).__name__ == "MuseGlimmerProcessor":
+        # Muse Glimmer's image processor caps resolution via max_image_tokens
+        # (merged patch tokens) instead of Qwen-style min_pixels/max_pixels.
+        image_processor = getattr(processor, "image_processor", None)
+        patch_size = getattr(image_processor, "patch_size", 14)
+        merge_size = getattr(image_processor, "merge_size", 2)
+        pixels_per_token = (patch_size * merge_size) ** 2
+        max_image_tokens = max(64, min(4096, effective_max_pixels // pixels_per_token))
+        inputs = processor(
+            text=[prompt_full],
+            images=[image],
+            return_tensors="pt",
+            padding=True,
+            max_image_tokens=max_image_tokens,
+            truncation=True,
+            max_length=MAX_INPUT_TOKEN_LENGTH,
+        ).to(device)
+    else:
+        inputs = processor(
+            text=[prompt_full],
+            images=[image],
+            return_tensors="pt",
+            padding=True,
+            min_pixels=effective_min_pixels,
+            max_pixels=effective_max_pixels,
+            truncation=True,
+            max_length=MAX_INPUT_TOKEN_LENGTH,
+        ).to(device)
 
     use_stream = VLM_DEFAULT_STREAM if VLM_DEFAULT_STREAM is not None else True
 

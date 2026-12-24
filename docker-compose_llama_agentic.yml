@@ -205,7 +205,7 @@ x-redaction-app-build: &redaction-app-build
 
 services:
 
-  # Qwen 3.6 27B model setup below requires 40GB of VRAM to run. For 24GB, Change to -hf-file parameter to Qwen3.6-27B-UD-Q4_K_XL.gguf, or Qwen3.6-27B-IQ4_NL.gguf
+  # Qwen 3.6 27B Q6 model setup below requires 40GB of VRAM to run. For 24GB, Change to -hf-file parameter to Qwen3.6-27B-UD-Q4_K_XL.gguf, or Qwen3.6-27B-IQ4_NL.gguf
   qwen36-27b_q4_gguf:
     profiles: ["27b_36"]
     image: ghcr.io/ggml-org/llama.cpp:server-cuda13
@@ -213,7 +213,7 @@ services:
       - -hf
       - unsloth/Qwen3.6-27B-MTP-GGUF # For
       - --hf-file
-      - Qwen3.6-27B-UD-Q6_K_XL.gguf
+      - Qwen3.6-27B-UD-Q4_K_XL.gguf # UD-Q6_K_XL.gguf
       - --mmproj-url
       - https://huggingface.co/unsloth/Qwen3.6-27B-MTP-GGUF/resolve/main/mmproj-BF16.gguf
       - --n-gpu-layers
@@ -224,8 +224,8 @@ services:
       # - "cuda0,cuda1"
       # - -sm
       # - "row"
-      - --tensor-split
-      - "24,14"
+      # - --tensor-split
+      # - "24,14"
       - --ctx-size
       - "114688"
       - -ub

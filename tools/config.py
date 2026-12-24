@@ -1853,6 +1853,10 @@ GEMMA4_31B_BNB_REPO_ID = get_or_create_env_var(
 GEMMA4_12B_BNB_REPO_ID = get_or_create_env_var(
     "GEMMA4_12B_BNB_REPO_TRANSFORMERS_ID", "unsloth/gemma-4-12b-it"
 )
+
+MUSE_GLIMMER_15_30B_REPO_ID = get_or_create_env_var(
+    "MUSE_GLIMMER_15_30B_REPO_TRANSFORMERS_ID", "meta-models/Muse-Glimmer-1.5-30B"
+)
 if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE:
     # Rename LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE for display on GUI
     model_choice_lower = LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE.lower()
@@ -1997,6 +2001,13 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE:
     ):
         LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = GEMMA4_12B_BNB_REPO_ID
         LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Gemma 4 12B bnb"
+    elif (
+        "muse-glimmer" in model_choice_lower
+        or "muse glimmer" in model_choice_lower
+        or MUSE_GLIMMER_15_30B_REPO_ID in model_choice_lower
+    ):
+        LOCAL_TRANSFORMERS_LLM_PII_REPO_ID = MUSE_GLIMMER_15_30B_REPO_ID
+        LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE = "Muse Glimmer 1.5 30B"
 
 if (
     SHOW_TRANSFORMERS_LLM_PII_DETECTION_OPTIONS
@@ -2029,6 +2040,7 @@ if LOCAL_TRANSFORMERS_LLM_PII_MODEL_CHOICE in [
     "Qwen 3.5 122B-A10B",
     "Gemma 4 31B bnb",
     "Gemma 4 12B bnb",
+    "Muse Glimmer 1.5 30B",
 ]:
     MULTIMODAL_PROMPT_FORMAT = True
 
@@ -2046,6 +2058,8 @@ amazon_models = [
     "anthropic.claude-sonnet-4-5-20250929-v1:0",
     "anthropic.claude-sonnet-4-6",
     "anthropic.claude-sonnet-5",
+    "anthropic.claude-haiku-5-5",
+    "anthropic.claude-sonnet-5-5",
     "anthropic.claude-opus-5-5",
     "amazon.nova-micro-v1:0",
     "amazon.nova-lite-v1:0",
@@ -2067,6 +2081,8 @@ if SHOW_AWS_BEDROCK_LLM_MODELS:
             "sonnet_4_5",
             "sonnet_4_6",
             "anthropic.claude-sonnet-5",
+            "anthropic.claude-haiku-5-5",
+            "anthropic.claude-sonnet-5-5",
             "anthropic.claude-opus-5-5",
             "nova_micro",
             "nova_lite",
