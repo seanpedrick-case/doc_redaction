@@ -258,6 +258,12 @@ def _apply_llm_base_url_env(
         return
     os.environ["AGENT_LLAMA_BASE_URL"] = value
     _flag_set("AGENT_LLAMA_BASE_URL")
+    # The huggingface provider reads AGENT_HF_BASE_URL (LangGraph _build_llm /
+    # pi resolve_hf_base_url), not AGENT_LLAMA_BASE_URL; mirror the flag there so
+    # --llm-base-url also selects the endpoint for --provider huggingface runs.
+    # Only HF-provider code paths read this variable.
+    os.environ["AGENT_HF_BASE_URL"] = value
+    _flag_set("AGENT_HF_BASE_URL")
     # Pass 2 VLM tool (vlm_page_review) reads AGENT_VLM_BASE_URL and appends
     # /v1/chat/completions itself. Default it to the same host-reachable inference
     # server as the agent LLM (stripping a trailing /v1); an explicitly set
@@ -447,6 +453,17 @@ def _repair_deepeval_openai_base_url_for_host(
     return None
 
 
+def _is_hf_router_host(url: str) -> bool:
+    """True when *url* points at Hugging Face's inference router host."""
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(str(url)).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "router.huggingface.co" or host.endswith(".huggingface.co")
+
+
 def _apply_vlm_endpoint_env(llm_base_url: str | None, model: str | None) -> None:
     """
     When ``--llm-base-url`` points at an OpenAI-compatible inference server, also aim
@@ -463,6 +480,18 @@ def _apply_vlm_endpoint_env(llm_base_url: str | None, model: str | None) -> None
     base = value[:-3] if value.endswith("/v1") else value
     os.environ["INFERENCE_SERVER_API_URL"] = base
     _flag_set("INFERENCE_SERVER_API_URL")
+    # HF router endpoints authenticate with a bearer token. When the benchmark
+    # already runs with HF_TOKEN set (e.g. for the agent surface), reuse it for
+    # the main-app inference-server routes (PII LLM / hybrid OCR) unless
+    # INFERENCE_SERVER_API_KEY was set explicitly — scoped to HF router hosts so
+    # the token is never sent to any other endpoint.
+    if (
+        _is_hf_router_host(base)
+        and not (os.environ.get("INFERENCE_SERVER_API_KEY") or "").strip()
+        and (os.environ.get("HF_TOKEN") or "").strip()
+    ):
+        os.environ["INFERENCE_SERVER_API_KEY"] = os.environ["HF_TOKEN"].strip()
+        _flag_set("INFERENCE_SERVER_API_KEY")
     if (model or "").strip():
         os.environ["DEFAULT_INFERENCE_SERVER_VLM_MODEL"] = model.strip()
         os.environ["INFERENCE_SERVER_MODEL_NAME"] = model.strip()

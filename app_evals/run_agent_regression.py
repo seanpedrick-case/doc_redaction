@@ -303,13 +303,23 @@ def _apply_provider_env(provider: str | None, model: str | None) -> None:
         prov = (provider or os.environ.get("AGENT_DEFAULT_PROVIDER") or "").strip()
         try:
             _ensure_agent_imports()
-            from pi_agent_config import PROVIDER_LLAMA, normalize_provider
+            from pi_agent_config import PROVIDER_HF, PROVIDER_LLAMA, normalize_provider
 
-            if normalize_provider(prov) == PROVIDER_LLAMA:
+            normalized = normalize_provider(prov)
+            if normalized == PROVIDER_LLAMA:
                 os.environ["AGENT_LLAMA_MODEL_ID"] = model.strip()
+            elif normalized == PROVIDER_HF:
+                # The pi huggingface provider registers exactly one model in its
+                # catalog — the one from AGENT_HF_MODEL_ID — so a model chosen for
+                # the huggingface provider must also land there (same pattern as
+                # llama-cpp above) or set_model fails with "Model not found".
+                os.environ["AGENT_HF_MODEL_ID"] = model.strip()
         except ImportError:
-            if prov.lower().replace("_", "-") in ("", "llama-cpp", "llama"):
+            key = prov.lower().replace("_", "-")
+            if key in ("", "llama-cpp", "llama"):
                 os.environ["AGENT_LLAMA_MODEL_ID"] = model.strip()
+            elif key in ("huggingface", "hf"):
+                os.environ["AGENT_HF_MODEL_ID"] = model.strip()
 
 
 def _consume_prompt_events(
