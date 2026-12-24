@@ -36,11 +36,63 @@ def test_backend_model_choices_update_returns_token_visibility(monkeypatch):
     monkeypatch.setattr(ga, "IS_HF_SPACE", False)
     monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
 
-    _model_update, token_update = ga._backend_model_choices_update("huggingface")
+    _model, token_update, _gemini_update, _blurb = ga._backend_model_choices_update(
+        "huggingface"
+    )
     assert token_update["visible"] is True
 
-    _model_update, token_update = ga._backend_model_choices_update("llama-cpp")
+    _model, token_update, _gemini_update, _blurb = ga._backend_model_choices_update(
+        "llama-cpp"
+    )
     assert token_update["visible"] is False
+
+
+def test_gemini_key_box_hidden_for_hf_provider_on_hf_space(monkeypatch):
+    monkeypatch.setattr(ga, "IS_HF_SPACE", True)
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "hf-space")
+
+    kwargs = ga._gemini_key_box_kwargs("huggingface")
+    assert kwargs["visible"] is False
+    assert "required" not in kwargs["label"].lower()
+
+
+def test_gemini_key_box_required_wording_only_for_gemini_on_hf_space(monkeypatch):
+    monkeypatch.setattr(ga, "IS_HF_SPACE", True)
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "hf-space")
+
+    kwargs = ga._gemini_key_box_kwargs("google-gemini")
+    assert kwargs["visible"] is True
+    assert "required" in kwargs["label"].lower()
+    assert "Required" in kwargs["placeholder"]
+
+
+def test_gemini_key_box_stays_visible_off_hf_space(monkeypatch):
+    monkeypatch.setattr(ga, "IS_HF_SPACE", False)
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+
+    kwargs = ga._gemini_key_box_kwargs("huggingface")
+    assert kwargs["visible"] is True
+    assert "session override" in kwargs["label"]
+
+
+def test_backend_blurb_provider_aware_on_hf_space(monkeypatch):
+    monkeypatch.setattr(ga, "IS_HF_SPACE", True)
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "hf-space")
+
+    hf_text = ga._backend_blurb_text("huggingface")
+    assert "Hugging Face inference router" in hf_text
+    assert "Paste your **Gemini API key**" not in hf_text
+
+    gemini_text = ga._backend_blurb_text("google-gemini")
+    assert "Gemini API key" in gemini_text
+
+
+def test_backend_blurb_generic_off_hf_space(monkeypatch):
+    monkeypatch.setattr(ga, "IS_HF_SPACE", False)
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+
+    text = ga._backend_blurb_text("huggingface")
+    assert "Choose which LLM powers the agent" in text
 
 
 def test_gemini_key_error_only_for_gemini_provider_on_hf_space(monkeypatch):

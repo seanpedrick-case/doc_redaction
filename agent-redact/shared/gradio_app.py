@@ -1443,12 +1443,66 @@ def _hf_token_box_visible(provider: str) -> bool:
     return IS_HF_SPACE or normalize_provider(provider) == PROVIDER_HF
 
 
+def _gemini_key_box_kwargs(provider: str) -> dict:
+    """Label/placeholder/visibility for the Gemini key box.
+
+    On HF Space the key is required only for the Gemini provider, so the box
+    hides (and drops its 'required' wording) when another provider is selected;
+    off-Space it stays visible as an optional session override.
+    """
+    normalized = normalize_provider(provider)
+    if not IS_HF_SPACE:
+        return {
+            "visible": True,
+            "label": "Gemini API key (session override)",
+            "placeholder": "Uses GEMINI_API_KEY / GOOGLE_API_KEY from env if empty",
+        }
+    is_gemini = normalized == PROVIDER_GEMINI
+    return {
+        "visible": is_gemini,
+        "label": (
+            "Gemini API key (required on HF Space)"
+            if is_gemini
+            else "Gemini API key (not needed for this provider)"
+        ),
+        "placeholder": (
+            "Required — get a key from Google AI Studio"
+            if is_gemini
+            else "Uses GEMINI_API_KEY / GOOGLE_API_KEY from env if empty"
+        ),
+    }
+
+
+def _backend_blurb_text(provider: str) -> str:
+    """Note above the provider radio; provider-aware on HF Space."""
+    normalized = normalize_provider(provider)
+    if not IS_HF_SPACE:
+        return (
+            "Choose which LLM powers the agent (chat and redaction orchestration). "
+            "Credentials from the UI apply **for this container session only**; "
+            "defaults can be set via `config/agent.env` or compose environment."
+        )
+    if normalized == PROVIDER_HF:
+        return (
+            "The **Hugging Face inference router** powers the agent on this Space. "
+            "Authentication uses the Space's **HF token** (injected automatically; "
+            "paste a token below only to override it)."
+        )
+    return (
+        "Gemini powers the agent on this Space. Paste your **Gemini API key** "
+        "(session-only, not stored on disk). Optionally override the **HF token** used "
+        "to reach the private redaction backend."
+    )
+
+
 def _backend_model_choices_update(provider: str):
     normalized = normalize_provider(provider)
     models = models_for_provider(normalized)
     return (
         gr.update(choices=models, value=default_model_for_provider(normalized)),
         gr.update(visible=_hf_token_box_visible(normalized)),
+        gr.update(**_gemini_key_box_kwargs(normalized)),
+        gr.update(value=_backend_blurb_text(normalized)),
     )
 
 
@@ -3056,17 +3110,7 @@ def build_ui():
             "When ready, use **Start redaction task** under the chat panel to the right."
         )
     )
-    backend_blurb = (
-        "Gemini powers the agent on this Space. Paste your **Gemini API key** "
-        "(session-only, not stored on disk). Optionally override the **HF token** used "
-        "to reach the private redaction backend."
-        if IS_HF_SPACE
-        else (
-            "Choose which LLM powers the agent (chat and redaction orchestration). "
-            "Credentials from the UI apply **for this container session only**; "
-            "defaults can be set via `config/agent.env` or compose environment."
-        )
-    )
+    backend_blurb = _backend_blurb_text(get_default_provider())
     hf_locked_settings_md = (
         f"**Locked defaults (HF Space):**  \n"
         f"- Text extraction: `{DEFAULT_OCR_METHOD}`  \n"
@@ -3213,7 +3257,7 @@ def build_ui():
                         open=IS_HF_SPACE,
                         visible=not _agentcore_backend,
                     ):
-                        gr.Markdown(backend_blurb)
+                        backend_blurb_md = gr.Markdown(backend_blurb)
                         backend_provider = gr.Radio(
                             label="Provider",
                             choices=[
@@ -3228,17 +3272,8 @@ def build_ui():
                             allow_custom_value=True,
                         )
                         gemini_api_key = gr.Textbox(
-                            label=(
-                                "Gemini API key (required on HF Space)"
-                                if IS_HF_SPACE
-                                else "Gemini API key (session override)"
-                            ),
                             type="password",
-                            placeholder=(
-                                "Required — get a key from Google AI Studio"
-                                if IS_HF_SPACE
-                                else "Uses GEMINI_API_KEY / GOOGLE_API_KEY from env if empty"
-                            ),
+                            **_gemini_key_box_kwargs(get_default_provider()),
                         )
                         hf_token = gr.Textbox(
                             label="HF token (HF router orchestrator / private redaction space)",
@@ -3579,7 +3614,7 @@ def build_ui():
         backend_provider.change(
             _backend_model_choices_update,
             inputs=[backend_provider],
-            outputs=[backend_model, hf_token],
+            outputs=[backend_model, hf_token, gemini_api_key, backend_blurb_md],
             api_visibility="undocumented",
         )
         apply_backend_btn.click(

@@ -2127,7 +2127,13 @@ if SHOW_AWS_BEDROCK_LLM_MODELS:
     )
     model_source.extend(["AWS"] * len(amazon_models))
 
-gemini_models = ["gemini-flash-lite-latest", "gemini-flash-latest", "gemini-pro-latest"]
+gemini_models = [
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
+    "gemini-pro-latest",
+    "gemini-helium",
+    "gemini-hydrogen",
+]
 
 if SHOW_GEMINI_LLM_MODELS:
     model_full_names.extend(gemini_models)

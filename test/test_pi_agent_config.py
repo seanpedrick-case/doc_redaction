@@ -679,3 +679,17 @@ def test_credential_status_markdown_hf_space_hf_provider(monkeypatch):
     text = pac.credential_status_markdown(provider="huggingface")
     assert "router.huggingface.co/v1" in text
     assert "Gemini `" not in text
+
+
+def test_bedrock_models_cover_main_app_aws_list(monkeypatch):
+    """Every AWS model id in tools/config.py must be selectable in the agent app."""
+    monkeypatch.setenv("AGENT_DEPLOYMENT_PROFILE", "local-docker")
+    import tools.config as main_config
+
+    bedrock_ids = {model_id for model_id, _, _, _ in pac.BEDROCK_MODELS}
+    missing = [m for m in main_config.amazon_models if m not in bedrock_ids]
+    assert missing == []
+    # The default Bedrock model must remain in the catalog.
+    assert pac.DEFAULT_MODEL_BY_PROVIDER[pac.PROVIDER_BEDROCK] in bedrock_ids
+    # Catalog ids feed the provider model list used by the UI dropdown.
+    assert set(pac.models_for_provider(pac.PROVIDER_BEDROCK)) == bedrock_ids

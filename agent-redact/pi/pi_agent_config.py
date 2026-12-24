@@ -198,16 +198,78 @@ GEMINI_MODELS: tuple[tuple[str, str, int, bool], ...] = (
     ("gemini-flash-lite-latest", "Gemini Flash Lite", 1048576, False),
     ("gemini-flash-latest", "Gemini Flash", 1048576, True),
     ("gemini-pro-latest", "Gemini Pro", 1048576, True),
+    ("gemini-helium", "Gemini Helium", 1048576, True),
+    ("gemini-hydrogen", "Gemini Hydrogen", 1048576, True),
 )
 
+# Bedrock model catalog for the agentic orchestrator. Model ids mirror the AWS
+# list in tools/config.py (amazon_models); nemotron/devstral are kept as
+# agentic-only extras. Context windows and reasoning flags are defaults tuned
+# per model family — adjust if your deployment differs.
 BEDROCK_MODELS: tuple[tuple[str, str, int, bool], ...] = (
+    (
+        "anthropic.claude-3-haiku-20240307-v1:0",
+        "Anthropic Claude 3 Haiku (Bedrock)",
+        200000,
+        False,
+    ),
+    (
+        "anthropic.claude-3-7-sonnet-20250219-v1:0",
+        "Anthropic Claude 3.7 Sonnet (Bedrock)",
+        200000,
+        True,
+    ),
+    (
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "Anthropic Claude Sonnet 4.5 (Bedrock)",
+        200000,
+        True,
+    ),
     (
         "anthropic.claude-sonnet-4-6",
         "Anthropic Claude Sonnet 4.6 (Bedrock)",
         1000000,
         True,
     ),
+    (
+        "anthropic.claude-sonnet-5",
+        "Anthropic Claude Sonnet 5 (Bedrock)",
+        1000000,
+        True,
+    ),
+    (
+        "anthropic.claude-haiku-5-5",
+        "Anthropic Claude Haiku 5.5 (Bedrock)",
+        200000,
+        True,
+    ),
+    (
+        "anthropic.claude-sonnet-5-5",
+        "Anthropic Claude Sonnet 5.5 (Bedrock)",
+        1000000,
+        True,
+    ),
+    (
+        "anthropic.claude-opus-5-5",
+        "Anthropic Claude Opus 5.5 (Bedrock)",
+        1000000,
+        True,
+    ),
+    ("amazon.nova-micro-v1:0", "Amazon Nova Micro (Bedrock)", 128000, False),
+    ("amazon.nova-lite-v1:0", "Amazon Nova Lite (Bedrock)", 300000, False),
     ("amazon.nova-pro-v1:0", "Amazon Nova Pro (Bedrock)", 300000, False),
+    ("deepseek.v3-v1:0", "DeepSeek V3 (Bedrock)", 128000, False),
+    ("openai.GPT-OSS 20B-1:0", "OpenAI GPT-OSS 20B (Bedrock)", 128000, True),
+    ("openai.gpt-oss-120b-1:0", "OpenAI GPT-OSS 120B (Bedrock)", 128000, True),
+    ("google.gemma-3-12b-it", "Google Gemma 3 12B IT (Bedrock)", 128000, False),
+    ("google.gemma-3-27b-it", "Google Gemma 3 27B IT (Bedrock)", 128000, False),
+    (
+        "mistral.ministral-3-14b-instruct",
+        "Mistral Ministral 3 14B Instruct (Bedrock)",
+        256000,
+        False,
+    ),
+    # Agentic-only extras (not in the main app's AWS list):
     (
         "nvidia.nemotron-super-3-120b",
         "NVIDIA Nemotron Super 3 120B (Bedrock)",
