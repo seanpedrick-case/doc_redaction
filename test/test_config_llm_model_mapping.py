@@ -48,9 +48,7 @@ def _run_config_probe(env_overrides: dict) -> subprocess.CompletedProcess:
         " sep='|')"
     )
     probe_env = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in _FOLDER_ENV_VARS
+        key: value for key, value in os.environ.items() if key not in _FOLDER_ENV_VARS
     }
     probe_env.update(env_overrides)
     return subprocess.run(

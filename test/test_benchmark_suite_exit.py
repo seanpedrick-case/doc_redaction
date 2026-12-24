@@ -10,6 +10,7 @@ _EVAL = _REPO / "app_evals"
 if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
+import pytest  # noqa: E402
 from run_benchmark_suite import (  # noqa: E402
     _accumulate_surface_outcome,
     _apply_gradio_url_env,
@@ -17,9 +18,6 @@ from run_benchmark_suite import (  # noqa: E402
     _apply_qa_outcome,
     _env_default,
 )
-
-
-import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
