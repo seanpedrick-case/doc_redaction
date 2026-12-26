@@ -71,6 +71,18 @@ Design notes:
   the same group are compared (pairwise tests plus a per-group omnibus), e.g.
   ``--config-cols model_name,agent_orchestrator --within-cols model_name``
   tests langgraph vs pi within each model without confounded cross-model pairs.
+* ``--unit run`` treats every CSV row as an independent observation blocked by
+  task (stratified permutation test on the mean of within-task mean
+  differences, labels shuffled within each task stratum). With one run per
+  task x config cell it reduces exactly to the paired test above; with
+  repeated runs it gains granularity (the exact floor becomes
+  ``2 / product over tasks of C(n_task, n_a_task)`` instead of ``2/2^tasks``).
+  Valid only when runs are independent executions, and the claim is limited
+  to the fixed task set present in the CSV - it does not generalize to new
+  tasks. Run-level omnibus (k >= 3 configs) is not implemented (pairwise
+  only); ``--aggregate`` is ignored; ``--min-pairs`` is reinterpreted as the
+  minimum number of task strata containing both configs; ``n_runs_a`` /
+  ``n_runs_b`` output columns report the run counts behind each comparison.
 * Historical rows may label the same model differently (e.g.
   ``llama-cpp/unsloth/X`` vs ``unsloth/X``); labels are used verbatim, so
   normalize upstream or choose a column set that separates them deliberately.
@@ -110,6 +122,32 @@ Examples — langgraph vs pi orchestrator comparison over a date window::
       --exclude-workflow-incomplete \\
       --out app_evals/outputs/run_stats_full_stack
 
+    # 4. Run-level stats on the fixed gold benchmark: every run is an
+    #    independent observation blocked by task. Use when runs are
+    #    independent executions and the claim is about these specific gold
+    #    tasks (with one run per cell this reduces to example 1's test;
+    #    repeats add granularity). Pairwise only.
+    python app_evals/compare_run_stats.py \\
+      --unit run \\
+      --since 2026-12-19 --until 2026-12-26 \\
+      --filter run_source=benchmark_agent,agent_gradio,benchmark_harness \\
+      --config-cols agent_orchestrator \\
+      --exclude-workflow-incomplete \\
+      --out app_evals/outputs/run_stats_orchestrator_run_level
+
+    # 5. Run-level same-model control: per-model langgraph-vs-pi pairs at run
+    #    level (task-blocked), combining the stratification of example 2 with
+    #    the granularity of example 4. Add --metrics/--binary to narrow the
+    #    output to specific scores.
+    python app_evals/compare_run_stats.py \\
+      --unit run \\
+      --since 2026-12-19 --until 2026-12-26 \\
+      --filter run_source=benchmark_agent,agent_gradio,benchmark_harness \\
+      --config-cols model_name,agent_orchestrator \\
+      --within-cols model_name \\
+      --exclude-workflow-incomplete \\
+      --out app_evals/outputs/run_stats_orchestrator_by_model_run_level
+
 Without ``--since``/``--until``/``--filter`` every row in the CSV is compared.
 Writes ``<out>.csv`` and ``<out>.json`` and prints a console table.
 """
@@ -118,6 +156,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import itertools
 import json
 import math
 import os
@@ -178,6 +217,10 @@ DEFAULT_BINARY = (
 #: Exhaustive sign-flip enumeration is used up to this many pairs (2^n masks).
 EXHAUSTIVE_PERM_MAX_N = 16
 
+#: Cap on distinct label assignments for exact enumeration in run-level
+#: (stratified) permutation tests.
+RUN_EXACT_CAP = 65536
+
 OUTPUT_COLUMNS = (
     "metric",
     "kind",
@@ -204,6 +247,8 @@ OUTPUT_COLUMNS = (
     "q_value",
     "significant_at_alpha",
     "method",
+    "n_runs_a",
+    "n_runs_b",
 )
 
 
@@ -1005,6 +1050,244 @@ def compare_metric(
     return rows
 
 
+# --------------------------------------------------------------------------- #
+# Run-level analysis (--unit run): each CSV row is an independent observation,
+# blocked by task. With one run per task x config cell the stratified test
+# below reduces exactly to the paired permutation test above.
+# --------------------------------------------------------------------------- #
+def _run_value(row: dict[str, str], metric: str, kind: str) -> float | None:
+    """Per-row value for run-level analysis (None when skipped/unparseable)."""
+    if _is_truthy(row.get(_skip_col_for(metric, row))):
+        return None
+    if kind == "binary":
+        parsed = _parse_binary(row.get(metric))
+        return None if parsed is None else (1.0 if parsed else 0.0)
+    return _parse_float(row.get(metric))
+
+
+def build_run_strata(
+    rows: list[dict[str, str]],
+    *,
+    task_col: str,
+    config_cols: Sequence[str],
+    metric: str,
+    kind: str,
+    configs: Sequence[str],
+) -> dict[str, dict[str, list[float]]]:
+    """Group run-level observations by task, then config label.
+
+    Returns ``strata[task][config] -> [values]`` for the given config labels.
+    """
+    wanted = set(configs)
+    strata: dict[str, dict[str, list[float]]] = {}
+    for row in rows:
+        config = _config_label(row, config_cols)
+        if config not in wanted:
+            continue
+        value = _run_value(row, metric, kind)
+        if value is None:
+            continue
+        task = (row.get(task_col) or "").strip() or "(unknown)"
+        strata.setdefault(task, {}).setdefault(config, []).append(value)
+    return strata
+
+
+def _stratified_stat(
+    pairs: Sequence[tuple[Sequence[float], Sequence[float]]],
+) -> float:
+    """Mean of within-task mean differences (unweighted across task strata).
+
+    With one run per cell this equals the paired mean difference.
+    """
+    if not pairs:
+        return 0.0
+    return sum(sum(a) / len(a) - sum(b) / len(b) for a, b in pairs) / len(pairs)
+
+
+def stratified_permutation_p(
+    pairs: Sequence[tuple[Sequence[float], Sequence[float]]],
+    *,
+    n_permutations: int,
+    seed: int,
+    exact_cap: int = RUN_EXACT_CAP,
+) -> tuple[float, str, float, float]:
+    """Blocked (by task) permutation test for two configs at run level.
+
+    ``pairs`` holds one ``(values_a, values_b)`` tuple per task stratum where
+    both configs have at least one run. Config labels are shuffled within
+    each stratum (cell sizes preserved); the statistic is the mean of
+    within-task mean differences. Exact enumeration when the number of
+    distinct assignments is <= ``exact_cap``, else Monte Carlo with the
+    Phipson-Smyth +1 correction.
+
+    Returns ``(p, method, min_p_possible, observed_stat)``.
+    """
+    if not pairs:
+        return 1.0, "na", 1.0, 0.0
+    obs = _stratified_stat(pairs)
+    tol = 1e-9 * max(1.0, abs(obs))
+    total = 1
+    for a, b in pairs:
+        total *= math.comb(len(a) + len(b), len(a))
+    n_strata = len(pairs)
+    if total <= exact_cap:
+        per_stratum = []
+        for a, b in pairs:
+            combined = list(a) + list(b)
+            n = len(combined)
+            na = len(a)
+            total_sum = sum(combined)
+            sum_a_list = [
+                sum(combined[i] for i in combo)
+                for combo in itertools.combinations(range(n), na)
+            ]
+            per_stratum.append((total_sum, n, na, sum_a_list))
+        count = 0
+        for choice in itertools.product(*[range(len(x[3])) for x in per_stratum]):
+            s = 0.0
+            for (total_sum, n, na, sum_a_list), ci in zip(per_stratum, choice):
+                sa = sum_a_list[ci]
+                s += sa / na - (total_sum - sa) / (n - na)
+            if abs(s / n_strata) >= abs(obs) - tol:
+                count += 1
+        # The global label swap maps every assignment to one with the negated
+        # statistic, so the two-sided floor is 2/total.
+        return count / total, "exact", 2.0 / total, obs
+    rng = random.Random(seed)
+    count = 0
+    for _ in range(n_permutations):
+        s = 0.0
+        for a, b in pairs:
+            combined = list(a) + list(b)
+            rng.shuffle(combined)
+            na = len(a)
+            s += sum(combined[:na]) / na - sum(combined[na:]) / (len(combined) - na)
+        if abs(s / n_strata) >= abs(obs) - tol:
+            count += 1
+    return (
+        (count + 1) / (n_permutations + 1),
+        "monte_carlo",
+        1.0 / (n_permutations + 1),
+        obs,
+    )
+
+
+def stratified_bootstrap_ci(
+    pairs: Sequence[tuple[Sequence[float], Sequence[float]]],
+    *,
+    n_boot: int,
+    seed: int,
+    alpha: float,
+) -> tuple[float, float]:
+    """Percentile bootstrap CI of the stratified statistic (resamples runs
+    with replacement within each task x config cell)."""
+    if not pairs:
+        return (float("nan"), float("nan"))
+    rng = random.Random(seed)
+    stats: list[float] = []
+    for _ in range(n_boot):
+        s = 0.0
+        for a, b in pairs:
+            sa = [a[rng.randrange(len(a))] for _ in range(len(a))]
+            sb = [b[rng.randrange(len(b))] for _ in range(len(b))]
+            s += sum(sa) / len(sa) - sum(sb) / len(sb)
+        stats.append(s / len(pairs))
+    stats.sort()
+    lo = stats[max(0, int((alpha / 2.0) * n_boot) - 1)]
+    hi = stats[min(n_boot - 1, int((1.0 - alpha / 2.0) * n_boot))]
+    return lo, hi
+
+
+def compare_metric_run_level(
+    rows: list[dict[str, str]],
+    *,
+    task_col: str,
+    config_cols: Sequence[str],
+    metric: str,
+    kind: str,
+    configs: Sequence[str],
+    min_strata: int,
+    n_permutations: int,
+    n_boot: int,
+    seed: int,
+    alpha: float,
+    notes: list[str],
+) -> list[dict[str, Any]]:
+    """Run-level pairwise comparisons: stratified permutation test per pair.
+
+    ``n_pairs`` in the output rows holds the number of task strata containing
+    both configs; ``n_runs_a``/``n_runs_b`` hold the run counts behind them.
+    """
+    out_rows: list[dict[str, Any]] = []
+    configs = sorted(configs)
+    if len(configs) >= 3:
+        notes.append(
+            f"{metric}: run-level omnibus (k >= 3 configs) is not implemented "
+            "- pairwise comparisons only in --unit run mode; use --unit task "
+            "for the Friedman/Cochran omnibus."
+        )
+    strata = build_run_strata(
+        rows,
+        task_col=task_col,
+        config_cols=config_cols,
+        metric=metric,
+        kind=kind,
+        configs=configs,
+    )
+    for i, config_a in enumerate(configs):
+        for config_b in configs[i + 1 :]:
+            pairs = []
+            for task in sorted(strata):
+                cell = strata[task]
+                a = cell.get(config_a)
+                b = cell.get(config_b)
+                if a and b:
+                    pairs.append((a, b))
+            if len(pairs) < min_strata:
+                continue
+            p, perm_method, min_p, obs = stratified_permutation_p(
+                pairs, n_permutations=n_permutations, seed=seed
+            )
+            lo, hi = stratified_bootstrap_ci(
+                pairs, n_boot=n_boot, seed=seed, alpha=alpha
+            )
+            va = [v for a, _ in pairs for v in a]
+            vb = [v for _, b in pairs for v in b]
+            diffs = [sum(a) / len(a) - sum(b) / len(b) for a, b in pairs]
+            out_rows.append(
+                {
+                    "metric": metric,
+                    "kind": kind,
+                    "scope": "pairwise",
+                    "config_a": config_a,
+                    "config_b": config_b,
+                    "n_pairs": len(pairs),
+                    "n_runs_a": len(va),
+                    "n_runs_b": len(vb),
+                    "min_p_possible": min_p,
+                    "mean_a": _mean(va),
+                    "mean_b": _mean(vb),
+                    "mean_diff": obs,
+                    "effect_prob_superiority": prob_superiority(diffs),
+                    "ci_low": lo,
+                    "ci_high": hi,
+                    "p_permutation": p,
+                    "p_wilcoxon": None,
+                    "p_sign": None,
+                    "p_mcnemar": None,
+                    "discordant_b": None,
+                    "discordant_c": None,
+                    "omnibus_p": None,
+                    "primary_test": "stratified_permutation_run_level",
+                    "primary_p": p,
+                    "q_value": None,
+                    "significant_at_alpha": None,
+                    "method": f"perm={perm_method};unit=run",
+                }
+            )
+    return out_rows
+
+
 def run_comparison(
     rows: list[dict[str, str]],
     *,
@@ -1014,6 +1297,7 @@ def run_comparison(
     binary_cols: Sequence[str],
     configs_filter: Sequence[str] | None,
     within_cols: Sequence[str] = (),
+    unit: str = "task",
     aggregate: str,
     min_pairs: int,
     n_permutations: int,
@@ -1022,14 +1306,20 @@ def run_comparison(
     alpha: float,
     fdr_scope: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    table = build_task_config_table(
-        rows,
-        task_col=task_col,
-        config_cols=config_cols,
-        metrics=metrics,
-        binary_cols=binary_cols,
-    )
-    all_configs = sorted({config for cells in table.values() for config in cells})
+    if unit == "run":
+        table = None
+        all_configs = sorted({_config_label(r, config_cols) for r in rows})
+        n_tasks = len({(r.get(task_col) or "").strip() or "(unknown)" for r in rows})
+    else:
+        table = build_task_config_table(
+            rows,
+            task_col=task_col,
+            config_cols=config_cols,
+            metrics=metrics,
+            binary_cols=binary_cols,
+        )
+        all_configs = sorted({config for cells in table.values() for config in cells})
+        n_tasks = len(table)
     if configs_filter:
         wanted = {c for c in configs_filter}
         missing = wanted - set(all_configs)
@@ -1065,19 +1355,36 @@ def run_comparison(
 
     def _compare(kind: str, metric: str) -> None:
         for group_key, group_configs in config_groups:
-            new_rows = compare_metric(
-                table,
-                metric=metric,
-                kind=kind,
-                configs=group_configs,
-                aggregate=aggregate,
-                min_pairs=min_pairs,
-                n_permutations=n_permutations,
-                n_boot=n_boot,
-                seed=seed,
-                alpha=alpha,
-                notes=notes,
-            )
+            if unit == "run":
+                new_rows = compare_metric_run_level(
+                    rows,
+                    task_col=task_col,
+                    config_cols=config_cols,
+                    metric=metric,
+                    kind=kind,
+                    configs=group_configs,
+                    min_strata=min_pairs,
+                    n_permutations=n_permutations,
+                    n_boot=n_boot,
+                    seed=seed,
+                    alpha=alpha,
+                    notes=notes,
+                )
+            else:
+                assert table is not None
+                new_rows = compare_metric(
+                    table,
+                    metric=metric,
+                    kind=kind,
+                    configs=group_configs,
+                    aggregate=aggregate,
+                    min_pairs=min_pairs,
+                    n_permutations=n_permutations,
+                    n_boot=n_boot,
+                    seed=seed,
+                    alpha=alpha,
+                    notes=notes,
+                )
             if group_key:
                 for r in new_rows:
                     if r["scope"] == "omnibus":
@@ -1115,7 +1422,8 @@ def run_comparison(
         "configs": all_configs,
         "within_cols": list(within_cols),
         "n_config_groups": len(config_groups),
-        "n_tasks": len(table),
+        "unit": unit,
+        "n_tasks": n_tasks,
         "n_rows": len(rows),
         "aggregate": aggregate,
         "min_pairs": min_pairs,
@@ -1147,13 +1455,16 @@ def _fmt(value: Any, digits: int = 4) -> str:
 def print_table(out_rows: list[dict[str, Any]], alpha: float) -> None:
     header = (
         f"{'metric':28s} {'scope':8s} {'config_a':24s} {'config_b':24s} "
-        f"{'n':>3s} {'min_p':>7s} {'mean_diff':>10s} {'p_perm':>8s} {'p_wilc':>8s} "
+        f"{'n':>3s} {'runs':>9s} {'min_p':>7s} {'mean_diff':>10s} {'p_perm':>8s} {'p_wilc':>8s} "
         f"{'p_sign':>8s} {'p_mcnem':>8s} {'q':>8s} {'sig':>4s}"
     )
     print(header)
     print("-" * len(header))
     for row in out_rows:
         min_p = row.get("min_p_possible")
+        runs = ""
+        if row.get("n_runs_a") is not None:
+            runs = f"{row['n_runs_a']}/{row['n_runs_b']}"
         sig = ""
         if row["significant_at_alpha"] is True:
             sig = f"p<{alpha}"
@@ -1163,7 +1474,7 @@ def print_table(out_rows: list[dict[str, Any]], alpha: float) -> None:
         print(
             f"{row['metric'][:28]:28s} {row['scope'][:8]:8s} "
             f"{row['config_a'][:24]:24s} {row['config_b'][:24]:24s} "
-            f"{row['n_pairs']:>3d} {_fmt(min_p, 3):>7s} "
+            f"{row['n_pairs']:>3d} {runs:>9s} {_fmt(min_p, 3):>7s} "
             f"{_fmt(row['mean_diff'], 4):>10s} "
             f"{_fmt(row['p_permutation']):>8s} {_fmt(row['p_wilcoxon']):>8s} "
             f"{_fmt(row['p_sign']):>8s} {_fmt(row['p_mcnemar']):>8s} "
@@ -1274,6 +1585,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--within-cols model_name.",
     )
     p.add_argument(
+        "--unit",
+        choices=("task", "run"),
+        default="task",
+        help="Analysis unit. 'task' (default): repeated runs of a task x config "
+        "cell are aggregated into one paired observation per task. 'run': every "
+        "CSV row is an independent observation blocked by task (stratified "
+        "permutation test) - valid when runs are independent executions and the "
+        "claim is limited to the fixed task set; with one run per cell it "
+        "reduces exactly to the task-level paired test. Run-level omnibus "
+        "(k >= 3 configs) is not implemented (pairwise only).",
+    )
+    p.add_argument(
         "--exclude-workflow-incomplete",
         action="store_true",
         help="Drop rows with a truthy workflow_incomplete flag before comparing, "
@@ -1289,7 +1612,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--min-pairs",
         type=int,
         default=3,
-        help="Minimum complete task pairs to run a test.",
+        help="Minimum complete task pairs (task mode) or task strata containing "
+        "both configs (run mode) required to run a test.",
     )
     p.add_argument(
         "--alpha", type=float, default=0.05, help="Significance level for q-values."
@@ -1401,6 +1725,7 @@ def main(argv: list[str] | None = None) -> int:
         binary_cols=binary_cols,
         configs_filter=configs_filter,
         within_cols=within_cols,
+        unit=args.unit,
         aggregate=args.aggregate,
         min_pairs=args.min_pairs,
         n_permutations=args.n_permutations,

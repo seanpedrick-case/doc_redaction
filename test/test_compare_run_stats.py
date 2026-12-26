@@ -491,3 +491,237 @@ def test_within_cols_must_be_subset_of_config_cols():
             within_cols=("pii_method",),
             **_run_comparison_kwargs(),
         )
+
+
+def test_run_level_reduces_to_paired_test_with_one_run_per_cell():
+    from compare_run_stats import (
+        build_run_strata,
+        permutation_test_p,
+        stratified_permutation_p,
+    )
+
+    values = {
+        ("t1", "A"): 0.9,
+        ("t1", "B"): 0.4,
+        ("t2", "A"): 0.7,
+        ("t2", "B"): 0.7,
+        ("t3", "A"): 0.8,
+        ("t3", "B"): 0.3,
+        ("t4", "A"): 0.6,
+        ("t4", "B"): 0.5,
+    }
+    rows = [
+        {"document_name": task, "model_name": cfg, "gold_geometry_f1": str(v)}
+        for (task, cfg), v in values.items()
+    ]
+    strata = build_run_strata(
+        rows,
+        task_col="document_name",
+        config_cols=("model_name",),
+        metric="gold_geometry_f1",
+        kind="metrics",
+        configs=("A", "B"),
+    )
+    pairs = [(cell["A"], cell["B"]) for cell in strata.values()]
+    p_run, method, min_p, obs = stratified_permutation_p(
+        pairs, n_permutations=1000, seed=42
+    )
+    diffs = [0.9 - 0.4, 0.7 - 0.7, 0.8 - 0.3, 0.6 - 0.5]
+    p_paired, _ = permutation_test_p(diffs, n_permutations=1000, seed=42)
+    assert method == "exact"
+    assert p_run == p_paired  # identical assignment space and statistic
+    assert abs(obs - sum(diffs) / 4) < 1e-12
+    assert min_p == 2.0 / 16
+
+
+def test_run_level_gains_granularity_with_repeats():
+    from compare_run_stats import compare_metric_run_level
+
+    rows = []
+    for task in ("t1", "t2", "t3"):
+        for i in range(8):
+            rows.append(
+                {
+                    "document_name": task,
+                    "model_name": "A",
+                    "gold_geometry_f1": str(0.9 + 0.01 * (i % 3)),
+                }
+            )
+            rows.append(
+                {
+                    "document_name": task,
+                    "model_name": "B",
+                    "gold_geometry_f1": str(0.1 + 0.01 * (i % 3)),
+                }
+            )
+    out = compare_metric_run_level(
+        rows,
+        task_col="document_name",
+        config_cols=("model_name",),
+        metric="gold_geometry_f1",
+        kind="metrics",
+        configs=("A", "B"),
+        min_strata=3,
+        n_permutations=2000,
+        n_boot=200,
+        seed=42,
+        alpha=0.05,
+        notes=[],
+    )
+    assert len(out) == 1
+    r = out[0]
+    assert r["n_pairs"] == 3  # task strata
+    assert r["n_runs_a"] == 24 and r["n_runs_b"] == 24
+    assert r["primary_test"] == "stratified_permutation_run_level"
+    # task-level floor at n=3 would be 0.25; run-level reaches far below 0.05
+    assert r["primary_p"] < 0.05
+    assert r["min_p_possible"] <= 1.0 / 2001
+    assert r["mean_diff"] > 0.7
+
+
+def test_run_level_blocks_task_confounding():
+    from compare_run_stats import compare_metric_run_level
+
+    rows = []
+    # Easy task: A has many runs, B few. Hard task: reversed. Raw means are
+    # strongly confounded by task mix, but within-task differences are zero.
+    for _ in range(10):
+        rows.append(
+            {"document_name": "easy", "model_name": "A", "gold_geometry_f1": "1.0"}
+        )
+    for _ in range(2):
+        rows.append(
+            {"document_name": "easy", "model_name": "B", "gold_geometry_f1": "1.0"}
+        )
+    for _ in range(2):
+        rows.append(
+            {"document_name": "hard", "model_name": "A", "gold_geometry_f1": "0.0"}
+        )
+    for _ in range(10):
+        rows.append(
+            {"document_name": "hard", "model_name": "B", "gold_geometry_f1": "0.0"}
+        )
+    out = compare_metric_run_level(
+        rows,
+        task_col="document_name",
+        config_cols=("model_name",),
+        metric="gold_geometry_f1",
+        kind="metrics",
+        configs=("A", "B"),
+        min_strata=2,
+        n_permutations=1000,
+        n_boot=100,
+        seed=42,
+        alpha=0.05,
+        notes=[],
+    )
+    assert len(out) == 1
+    r = out[0]
+    assert abs(r["mean_a"] - 10 / 12) < 1e-12  # raw means confounded
+    assert abs(r["mean_b"] - 2 / 12) < 1e-12
+    assert abs(r["mean_diff"]) < 1e-12  # task-adjusted difference is zero
+    assert r["primary_p"] == 1.0
+
+
+def test_run_level_binary_metrics():
+    from compare_run_stats import compare_metric_run_level
+
+    rows = []
+    for task in ("t1", "t2", "t3"):
+        for _ in range(4):
+            rows.append(
+                {"document_name": task, "model_name": "A", "overall_pass": "True"}
+            )
+            rows.append(
+                {"document_name": task, "model_name": "B", "overall_pass": "False"}
+            )
+    out = compare_metric_run_level(
+        rows,
+        task_col="document_name",
+        config_cols=("model_name",),
+        metric="overall_pass",
+        kind="binary",
+        configs=("A", "B"),
+        min_strata=3,
+        n_permutations=2000,
+        n_boot=100,
+        seed=42,
+        alpha=0.05,
+        notes=[],
+    )
+    assert len(out) == 1
+    r = out[0]
+    assert r["mean_a"] == 1.0 and r["mean_b"] == 0.0
+    assert r["primary_p"] < 0.05
+
+
+def test_build_run_strata_skips_and_unknown_task():
+    from compare_run_stats import build_run_strata
+
+    rows = [
+        {"document_name": "t1", "model_name": "A", "gold_geometry_f1": "0.5"},
+        {
+            "document_name": "t1",
+            "model_name": "A",
+            "gold_geometry_f1": "0.7",
+            "gold_geometry_skipped": "True",
+        },
+        {"document_name": "t1", "model_name": "A", "gold_geometry_f1": "junk"},
+        {"document_name": "", "model_name": "B", "gold_geometry_f1": "0.2"},
+        {"document_name": "t2", "model_name": "C", "gold_geometry_f1": "0.9"},
+    ]
+    strata = build_run_strata(
+        rows,
+        task_col="document_name",
+        config_cols=("model_name",),
+        metric="gold_geometry_f1",
+        kind="metrics",
+        configs=("A", "B"),
+    )
+    assert strata == {"t1": {"A": [0.5]}, "(unknown)": {"B": [0.2]}}
+
+
+def test_run_comparison_unit_run_end_to_end():
+    from compare_run_stats import run_comparison
+
+    rows = []
+    for task in ("t1", "t2", "t3"):
+        for cfg in ("A", "B", "C"):
+            for i in range(3):
+                v = {"A": 0.9, "B": 0.5, "C": 0.1}[cfg] + 0.01 * i
+                rows.append(
+                    {
+                        "document_name": task,
+                        "model_name": cfg,
+                        "gold_geometry_f1": str(v),
+                    }
+                )
+    out_rows, meta = run_comparison(
+        rows,
+        task_col="document_name",
+        config_cols=("model_name",),
+        metrics=("gold_geometry_f1",),
+        binary_cols=(),
+        configs_filter=None,
+        within_cols=(),
+        unit="run",
+        aggregate="mean",
+        min_pairs=3,
+        n_permutations=1000,
+        n_boot=100,
+        seed=42,
+        alpha=0.05,
+        fdr_scope="metric",
+    )
+    assert meta["unit"] == "run"
+    assert meta["n_tasks"] == 3
+    # 3 configs -> 3 pairwise rows, no omnibus, note emitted
+    assert len(out_rows) == 3
+    assert all(
+        r["primary_test"] == "stratified_permutation_run_level" for r in out_rows
+    )
+    assert all(r["n_runs_a"] == 9 and r["n_runs_b"] == 9 for r in out_rows)
+    assert any("omnibus" in n for n in meta["notes"])
+    assert all(r["q_value"] is not None for r in out_rows)
+    # clear separation -> significant at run level
+    assert all(r["primary_p"] < 0.05 for r in out_rows)
