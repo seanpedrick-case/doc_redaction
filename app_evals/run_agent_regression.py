@@ -439,6 +439,22 @@ def run_agent_turn(
             write_runtime_config()
         except ImportError:
             pass
+        # Match the Gradio app prompt path (_build_pi_prompt_message): without the
+        # workspace boundary prefix the benchmark/regression agent gets no absolute
+        # skills path and no stay-inside-the-workspace rule, so small models hunt
+        # the filesystem for skills (a `find /` on a Windows host crawls OneDrive
+        # for hours and blocks the whole turn).
+        try:
+            from pi_workspace_skills import workspace_boundary_prefix
+            from session_workspace import workspace_context_prefix
+
+            prompt = (
+                workspace_boundary_prefix(session_hash)
+                + workspace_context_prefix(session_hash)
+                + prompt
+            )
+        except ImportError:
+            pass
     from agent_runtime import AgentRuntimeError, create_agent_runtime
 
     started = time.monotonic()
@@ -881,6 +897,23 @@ def run_deterministic_gates(
     summary.ocr_gold = ocr_report.to_dict()
     (run_dir / "ocr_gold.json").write_text(
         json.dumps(summary.ocr_gold, indent=2, default=str), encoding="utf-8"
+    )
+    # Fixed position-aware variant (word bbox IoU >= 0.75) so summary CSVs can
+    # carry text-only and IoU-0.75 OCR scores side by side.
+    OCR_IOU75_THRESHOLD = 0.75
+    if ocr_self_scored:
+        ocr_iou75_report = OcrCompareReport(
+            skipped=True,
+            skip_reason="run OCR words CSV identical to gold (self-score)",
+        )
+    else:
+        ocr_iou75_report = compare_ocr_gold_for_run(
+            gold_case_dir=gold_case_dir,
+            run_dir=run_dir,
+            bbox_iou_threshold=OCR_IOU75_THRESHOLD,
+        )
+    (run_dir / "ocr_gold_iou75.json").write_text(
+        json.dumps(ocr_iou75_report.to_dict(), indent=2, default=str), encoding="utf-8"
     )
     if not ocr_report.skipped:
         min_ocr = _env_float("AGENT_EVAL_MIN_OCR_F1")

@@ -49,6 +49,8 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "repeat",
     "benchmark_suite_id",
     "git_commit",
+    "model_quant",
+    "model_temperature",
     "app_version",
     "run_timestamp_utc",
     "summary_appended_at_utc",
@@ -75,6 +77,10 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "ocr_gold_recall",
     "ocr_gold_precision",
     "ocr_gold_skipped",
+    "ocr_gold_f1_iou75",
+    "ocr_gold_recall_iou75",
+    "ocr_gold_precision_iou75",
+    "ocr_gold_iou75_skipped",
     "policy_extraction_must_redact_f1",
     "policy_extraction_deny_list_f1",
     "run_dir",
@@ -196,6 +202,13 @@ def _benchmark_csv_metadata() -> dict[str, str]:
     return {
         "benchmark_suite_id": (os.environ.get("BENCHMARK_SUITE_ID") or "").strip(),
         "git_commit": (os.environ.get("BENCHMARK_GIT_COMMIT") or "").strip(),
+        # Local (llama.cpp) model serving details set by run_benchmark_suite.py
+        # (--model-quant / --model-temperature): quant file or :QUANT tag and
+        # the server's --temp. Blank for runs that did not record them.
+        "model_quant": (os.environ.get("BENCHMARK_MODEL_QUANT") or "").strip(),
+        "model_temperature": (
+            os.environ.get("BENCHMARK_MODEL_TEMPERATURE") or ""
+        ).strip(),
         # 1-based repetition index when the benchmark runs each case --repeat N
         # times; unset (older rows) reads as 1.
         "repeat": (os.environ.get("BENCHMARK_REPEAT_INDEX") or "1").strip() or "1",
@@ -570,6 +583,21 @@ def _fill_deterministic_tier_columns(
             row["ocr_gold_skipped"] = False
         else:
             row["ocr_gold_skipped"] = True
+
+    ocr_iou75 = _read_run_json(run_dir, "ocr_gold_iou75.json")
+    if ocr_iou75 is not None:
+        if ocr_iou75.get("skipped"):
+            row["ocr_gold_iou75_skipped"] = True
+        else:
+            row["ocr_gold_f1_iou75"] = ocr_iou75.get("f1", "")
+            row["ocr_gold_recall_iou75"] = ocr_iou75.get("recall", "")
+            row["ocr_gold_precision_iou75"] = ocr_iou75.get("precision", "")
+            row["ocr_gold_iou75_skipped"] = False
+    elif _is_truthy_metric(_metric_field(metrics, "ocr_gold", "skipped")):
+        # No ocr_gold_iou75.json (pre-refresh run): mirror the text-only skip
+        # flag but leave the iou75 scores blank rather than copying text-only
+        # values into a position-aware column.
+        row["ocr_gold_iou75_skipped"] = True
 
     ext = _read_run_json(run_dir, "policy_extraction.json")
     if ext is not None:

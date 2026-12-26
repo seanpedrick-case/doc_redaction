@@ -256,8 +256,20 @@ def compare_ocr_gold_for_run(
     gold_csv: Path | None = None,
     observed_csv: Path | None = None,
     fixture_dir: Path | None = None,
+    bbox_iou_threshold: float | None = None,
 ) -> OcrCompareReport:
-    """Compare gold case OCR to run OCR (always when both CSVs exist)."""
+    """Compare gold case OCR to run OCR (always when both CSVs exist).
+
+    *bbox_iou_threshold* overrides ``AGENT_EVAL_OCR_IOU_THRESHOLD`` for this
+    call (used to also emit a fixed position-aware variant, e.g. IoU 0.75).
+    Pass ``0`` to explicitly disable the IoU filter (text-only matching) even
+    when the env var is set.
+    """
+    if bbox_iou_threshold is not None and bbox_iou_threshold <= 0:
+        bbox_iou_threshold = None
+        use_env_threshold = False
+    else:
+        use_env_threshold = bbox_iou_threshold is None
     if fixture_dir is not None:
         gold_case_dir = fixture_dir
     gold_case_dir = gold_case_dir.resolve()
@@ -294,7 +306,9 @@ def compare_ocr_gold_for_run(
     report = compare_ocr_words_csvs(
         gold_path,
         obs_path,
-        bbox_iou_threshold=env_bbox_iou_threshold(),
+        bbox_iou_threshold=(
+            env_bbox_iou_threshold() if use_env_threshold else bbox_iou_threshold
+        ),
     )
     if notes:
         return OcrCompareReport(

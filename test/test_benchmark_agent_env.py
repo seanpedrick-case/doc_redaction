@@ -453,3 +453,119 @@ def test_ocr_bbox_iou_threshold_unset_by_default(monkeypatch) -> None:
     parser = rbs._build_parser(include_agent_env=False)
     args = parser.parse_args(["--surfaces", "main"])
     assert args.ocr_bbox_iou_threshold is None
+
+
+def test_model_quant_temperature_flags_parse() -> None:
+    parser = rbs._build_parser(include_agent_env=False)
+    args = parser.parse_args(
+        [
+            "--surfaces",
+            "main",
+            "--model-quant",
+            "UD-IQ4_XS",
+            "--model-temperature",
+            "1.0",
+        ]
+    )
+    assert args.model_quant == "UD-IQ4_XS"
+    assert args.model_temperature == "1.0"
+
+
+def test_resolve_model_quant_prefers_explicit() -> None:
+    assert (
+        rbs._resolve_model_quant(
+            "UD-Q5_K_XL", "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS", None
+        )
+        == "UD-Q5_K_XL"
+    )
+
+
+def test_resolve_model_quant_from_model_suffix() -> None:
+    assert (
+        rbs._resolve_model_quant(None, "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS", None)
+        == "UD-IQ4_XS"
+    )
+    assert (
+        rbs._resolve_model_quant(None, None, "unsloth/Muse-Glimmer-1.5-30B-GGUF") == ""
+    )
+    assert rbs._resolve_model_quant("", "", "") == ""
+
+
+def test_parse_llama_server_cmd_suffix_and_hf_file_and_temp() -> None:
+    cmd = [
+        "-hf",
+        "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS",
+        "--mmproj-url",
+        "https://example/mmproj.gguf",
+        "--temp",
+        "1.0",
+        "--top-k",
+        "20",
+    ]
+    parsed = rbs._parse_llama_server_cmd(cmd)
+    assert parsed["model_repo"] == "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
+    assert parsed["quant"] == "UD-IQ4_XS"
+    assert parsed["temp"] == "1.0"
+
+
+def test_parse_llama_server_cmd_hf_file_fallback() -> None:
+    cmd = [
+        "-hf",
+        "unsloth/Qwen3.8-27B-GGUF",
+        "--hf-file",
+        "Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        "--temp",
+        "0.6",
+    ]
+    parsed = rbs._parse_llama_server_cmd(cmd)
+    assert parsed["quant"] == "Qwen3.8-27B-UD-Q4_K_XL"
+    assert parsed["hf_file"] == "Qwen3.8-27B-UD-Q4_K_XL.gguf"
+    assert parsed["temp"] == "0.6"
+
+
+def test_detect_running_llama_server_prefers_matching_repo(monkeypatch) -> None:
+    import json as _json
+    import subprocess as _sp
+
+    class _R:
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    def fake_run(args, **kwargs):
+        if args[:2] == ["docker", "ps"]:
+            return _R("abc123 ghcr.io/ggml-org/llama.cpp:server-cuda13\n")
+        if args[:2] == ["docker", "inspect"]:
+            return _R(
+                _json.dumps(
+                    [
+                        {
+                            "Config": {
+                                "Cmd": [
+                                    "-hf",
+                                    "unsloth/Qwen3.8-27B-GGUF",
+                                    "--hf-file",
+                                    "Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                                    "--temp",
+                                    "0.6",
+                                ]
+                            },
+                        }
+                    ]
+                )
+            )
+        raise AssertionError(args)
+
+    monkeypatch.setattr(_sp, "run", fake_run)
+    det = rbs._detect_running_llama_server(prefer_repo="unsloth/Qwen3.8-27B-GGUF")
+    assert det["quant"] == "Qwen3.8-27B-UD-Q4_K_XL"
+    assert det["temp"] == "0.6"
+
+
+def test_detect_running_llama_server_no_docker(monkeypatch) -> None:
+    import subprocess as _sp
+
+    def fake_run(args, **kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(_sp, "run", fake_run)
+    assert rbs._detect_running_llama_server() == {}
