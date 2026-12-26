@@ -280,6 +280,15 @@ def test_write_session_post_run_eval_stamps_hybrid_flag_in_meta(monkeypatch, tmp
     )
     monkeypatch.setenv("HYBRID_TEXTRACT_BEDROCK_VLM", "True")
     monkeypatch.setenv("HYBRID_OCR_CONFIDENCE_THRESHOLD", "95")
+    # tools.config caches module-level constants at first import, and
+    # effective_hybrid_ocr_env prefers those cached values over raw
+    # os.environ. Drop the cached modules so the monkeypatched env is what
+    # gets read (same pattern as test_effective_hybrid_ocr_env_env_fallback).
+    # Without this the test only passes when the developer's local
+    # config/app_config.env already sets the flag True; on CI (no config
+    # file) the cached default False wins and the test fails.
+    monkeypatch.delitem(sys.modules, "tools.config", raising=False)
+    monkeypatch.delitem(sys.modules, "tools", raising=False)
     # Skip the LLM-judge metrics; only the meta/manifest stamping is under test.
     import post_run_eval as _pre
 

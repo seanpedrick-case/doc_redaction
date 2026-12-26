@@ -3,18 +3,22 @@
 
 Reads the append-only summary CSV written by ``eval_run_summary_csv.py`` (one row
 per run), groups rows by task (``--task-col``, default ``document_name``) and by
-run configuration (``--config-cols``, default ``model_name,agent_orchestrator,
-ocr_method,chosen_local_ocr_model,chosen_ocr_model,pii_method,pii_llm_model`` —
-i.e. orchestrator LLM + framework for agentic runs, OCR engine, hybrid/VLM OCR
-model, PII method, and PII-detector LLM model), then tests whether configurations
-differ significantly on each metric. Columns missing from an older CSV read as
-``-`` in the config label.
+run configuration (``--config-cols``, default ``run_source,model_name,
+agent_orchestrator,ocr_method,chosen_local_ocr_model,chosen_ocr_model,
+pii_method,pii_llm_model`` — i.e. run source/surface, orchestrator LLM +
+framework for agentic runs, OCR engine, hybrid/VLM OCR model, PII method, and
+PII-detector LLM model; any CSV column can be added, e.g. ``git_commit`` or
+``app_version``), then tests whether configurations differ significantly on
+each metric. Blank values read as ``-`` in the config label; columns absent
+from the CSV header are a hard error (typos would otherwise silently collapse
+all rows into one config).
 
 Recommended tests (chosen for small-n, paired-by-task, bounded [0,1] scores
 with ceiling effects such as many perfect 1.0s):
 
-* **Continuous metrics** (default ``gold_geometry_f1/recall/precision`` and
-  ``ocr_gold_f1/recall/precision``), two configs:
+* **Continuous metrics** (default ``gold_geometry_f1/recall/precision``,
+  ``ocr_gold_f1/recall/precision`` plus the position-aware
+  ``ocr_gold_f1_iou75``/``ocr_gold_f1_cov90``), two configs:
   - **paired permutation (randomization) test** on the mean per-task difference
     — primary; exact for <= 16 tasks, Monte Carlo otherwise; no distribution
     assumptions and handles ties naturally;
@@ -24,11 +28,15 @@ with ceiling effects such as many perfect 1.0s):
     a probability-of-superiority effect size.
 * **Continuous metrics, k >= 3 configs**: **Friedman test** per metric with
   post-hoc pairwise tests (all p-values FDR-adjusted within the metric).
-* **Binary metrics** (default ``overall_pass``, ``policy_strict_pass``):
+* **Binary metrics** (default ``overall_pass``, ``policy_strict_pass``,
+  ``task_completion_pass``, ``tool_correctness_pass``):
   **McNemar's exact test** on discordant task pairs (or a paired permutation
   test on pass-rate differences when a task/config has repeated runs);
-  **Cochran's Q** for k >= 3 configs.
-* Each of the six metrics is a separate test family; primary p-values are
+  **Cochran's Q** for k >= 3 configs, restricted to strictly binary
+  (single-run) cells — aggregated pass rates are not valid Cochran's Q input,
+  so tasks with repeated runs per config are excluded from the omnibus and a
+  note is emitted.
+* Each metric is a separate test family; primary p-values are
   adjusted with **Benjamini–Hochberg FDR** within each metric
   (``--fdr-scope metric``, default) or across all tests (``--fdr-scope all``).
 
@@ -40,17 +48,69 @@ Design notes:
 * Rows with a truthy ``<metric>_skipped`` column or an unparseable score are
   dropped per metric; paired tests use only **complete task pairs** (tasks
   observed under both configs) and report ``n_pairs``.
+* Every comparison reports ``min_p_possible`` — the smallest p-value the
+  chosen test can return for that sample size (``2/2^n`` for exact tests).
+  Comparisons whose ``min_p_possible`` exceeds ``--alpha`` can never be
+  significant and trigger a warning; with few gold tasks (e.g. 3) no exact
+  paired test can reach alpha=0.05.
+* Requested task/config/metric columns are validated against the CSV header;
+  unknown columns are a hard error rather than a silent ``-`` collapse.
+* ``--exclude-workflow-incomplete`` drops rows whose ``workflow_incomplete``
+  flag is truthy, so technical failures (crashes, timeouts) do not count as
+  binary quality fails.
+* ``--since`` / ``--until`` restrict rows to a UTC window on ``--time-col``
+  (default ``run_timestamp_utc``). Date-only values denote whole days
+  (``--until 2026-12-26`` includes all of Dec 26); datetime values are
+  inclusive. When a window is active, rows with a missing/unparseable
+  timestamp are dropped and counted.
+* ``--filter COL=V1,V2`` (repeatable) keeps only rows matching every filter;
+  comma-separated values are OR'ed within one filter and a blank value matches
+  blank cells. Filter columns are validated against the CSV header.
+* ``--within-cols`` (must be a subset of ``--config-cols``) stratifies the
+  comparison: configs are grouped by those column values and only configs in
+  the same group are compared (pairwise tests plus a per-group omnibus), e.g.
+  ``--config-cols model_name,agent_orchestrator --within-cols model_name``
+  tests langgraph vs pi within each model without confounded cross-model pairs.
+* Historical rows may label the same model differently (e.g.
+  ``llama-cpp/unsloth/X`` vs ``unsloth/X``); labels are used verbatim, so
+  normalize upstream or choose a column set that separates them deliberately.
 * scipy is used when available (Wilcoxon / Friedman / binomial exact); exact
   stdlib fallbacks (sign test, permutation test, McNemar, chi-square tail via
   incomplete gamma) keep the script working without scipy.
 
-Example::
+Examples — langgraph vs pi orchestrator comparison over a date window::
 
+    # 1. Overall (pooled) control: config = orchestrator only, all agent
+    #    surfaces, Dec 19-26 2026. Every task run under both orchestrators
+    #    pairs up regardless of model/OCR/PII stack (confounded when the
+    #    stacks differ between orchestrators).
     python app_evals/compare_run_stats.py \\
-      --csv app_evals/outputs/eval_run_summary.csv \\
-      --config-cols model_name,agent_orchestrator,ocr_method,chosen_local_ocr_model,chosen_ocr_model,pii_method,pii_llm_model \\
-      --out app_evals/outputs/run_stats_comparison
+      --since 2026-12-19 --until 2026-12-26 \\
+      --filter run_source=benchmark_agent,agent_gradio,benchmark_harness \\
+      --config-cols agent_orchestrator \\
+      --exclude-workflow-incomplete \\
+      --out app_evals/outputs/run_stats_orchestrator_overall
 
+    # 2. Same-model (intermediate) control: config = model + orchestrator,
+    #    stratified by model so only same-model langgraph-vs-pi pairs are
+    #    tested (PII/OCR stack still pooled within each model).
+    python app_evals/compare_run_stats.py \\
+      --since 2026-12-19 --until 2026-12-26 \\
+      --filter run_source=benchmark_agent,agent_gradio,benchmark_harness \\
+      --config-cols model_name,agent_orchestrator \\
+      --within-cols model_name \\
+      --exclude-workflow-incomplete \\
+      --out app_evals/outputs/run_stats_orchestrator_by_model
+
+    # 3. Full-stack control (finest grain): default config cols; only stacks
+    #    run under both orchestrators on the same tasks produce pairs.
+    python app_evals/compare_run_stats.py \\
+      --since 2026-12-19 --until 2026-12-26 \\
+      --filter run_source=benchmark_agent,agent_gradio,benchmark_harness \\
+      --exclude-workflow-incomplete \\
+      --out app_evals/outputs/run_stats_full_stack
+
+Without ``--since``/``--until``/``--filter`` every row in the CSV is compared.
 Writes ``<out>.csv`` and ``<out>.json`` and prints a console table.
 """
 
@@ -64,6 +124,7 @@ import os
 import random
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -75,12 +136,20 @@ except Exception:  # pragma: no cover
 _EVAL_DIR = Path(__file__).resolve().parent
 
 DEFAULT_TASK_COL = "document_name"
-#: Orchestrator LLM + framework (agentic runs), OCR engine label + local OCR
-#: engine id, hybrid/VLM OCR model, PII method, and PII-detector LLM model —
-#: blank columns read as "-" in config labels. (``ocr_method`` is the UI label,
-#: identical across local engines, so ``chosen_local_ocr_model`` distinguishes
-#: e.g. tesseract vs paddle vs hybrid-paddle-vlm.)
+#: Timestamp column used by ``--since``/``--until`` (ISO-8601 UTC; the writer
+#: emits e.g. ``2026-12-26T18:16:34Z``).
+DEFAULT_TIME_COL = "run_timestamp_utc"
+#: Run source/surface first (main_app vs benchmark_agent vs agent_gradio rows
+#: carry model identity in different columns), then orchestrator LLM +
+#: framework (agentic runs), OCR engine label + local OCR engine id,
+#: hybrid/VLM OCR model, PII method, and PII-detector LLM model — blank values
+#: read as "-" in config labels. (``ocr_method`` is the UI label, identical
+#: across local engines, so ``chosen_local_ocr_model`` distinguishes e.g.
+#: tesseract vs paddle vs hybrid-paddle-vlm.) Any other CSV column (e.g.
+#: ``git_commit``, ``app_version``, ``benchmark_suite_id``) can be appended via
+#: ``--config-cols``.
 DEFAULT_CONFIG_COLS = (
+    "run_source",
     "model_name",
     "agent_orchestrator",
     "ocr_method",
@@ -96,8 +165,15 @@ DEFAULT_METRICS = (
     "ocr_gold_f1",
     "ocr_gold_recall",
     "ocr_gold_precision",
+    "ocr_gold_f1_iou75",
+    "ocr_gold_f1_cov90",
 )
-DEFAULT_BINARY = ("overall_pass", "policy_strict_pass")
+DEFAULT_BINARY = (
+    "overall_pass",
+    "policy_strict_pass",
+    "task_completion_pass",
+    "tool_correctness_pass",
+)
 
 #: Exhaustive sign-flip enumeration is used up to this many pairs (2^n masks).
 EXHAUSTIVE_PERM_MAX_N = 16
@@ -109,6 +185,7 @@ OUTPUT_COLUMNS = (
     "config_a",
     "config_b",
     "n_pairs",
+    "min_p_possible",
     "mean_a",
     "mean_b",
     "mean_diff",
@@ -174,13 +251,30 @@ def _config_label(row: dict[str, str], config_cols: Sequence[str]) -> str:
     return " | ".join((row.get(c) or "").strip() or "-" for c in config_cols)
 
 
+_SKIP_COL_OVERRIDES = {
+    # Position-aware OCR coverage families: the writer names the skip column
+    # after the family (``ocr_gold_iou75_skipped``), not after each metric, so
+    # suffix-stripping alone would compute a non-existent column name.
+    "ocr_gold_f1_iou75": "ocr_gold_iou75_skipped",
+    "ocr_gold_recall_iou75": "ocr_gold_iou75_skipped",
+    "ocr_gold_precision_iou75": "ocr_gold_iou75_skipped",
+    "ocr_gold_f1_cov90": "ocr_gold_cov90_skipped",
+    "ocr_gold_recall_cov90": "ocr_gold_cov90_skipped",
+    "ocr_gold_precision_cov90": "ocr_gold_cov90_skipped",
+}
+
+
 def _skip_col_for(metric: str, row: dict[str, str]) -> str:
     """Skipped-flag column for a metric: ``<metric>_skipped`` when present, else
-    ``<base>_skipped`` with the score suffix stripped (``gold_geometry_f1`` ->
-    ``gold_geometry_skipped``, ``ocr_gold_f1`` -> ``ocr_gold_skipped``)."""
+    an explicit override (iou75/cov90 families), else ``<base>_skipped`` with
+    the score suffix stripped (``gold_geometry_f1`` -> ``gold_geometry_skipped``,
+    ``ocr_gold_f1`` -> ``ocr_gold_skipped``)."""
     direct = f"{metric}_skipped"
     if direct in row:
         return direct
+    override = _SKIP_COL_OVERRIDES.get(metric)
+    if override is not None:
+        return override
     base = metric
     for suffix in ("_f1", "_recall", "_precision", "_score", "_pass"):
         if base.endswith(suffix):
@@ -202,6 +296,147 @@ def default_csv_path() -> Path:
 def load_rows(csv_path: Path) -> list[dict[str, str]]:
     with csv_path.open(newline="", encoding="utf-8-sig") as handle:
         return list(csv.DictReader(handle))
+
+
+def _missing_columns(rows: list[dict[str, str]], columns: Sequence[str]) -> list[str]:
+    """Requested columns absent from the CSV header.
+
+    Without this check a typo'd column silently reads as ``-`` for every row,
+    collapsing all configs into one and producing meaningless comparisons.
+    """
+    if not rows:
+        return list(columns)
+    header = set(rows[0].keys())
+    return [c for c in columns if c not in header]
+
+
+# --------------------------------------------------------------------------- #
+# Row filtering: --filter / --since / --until
+# --------------------------------------------------------------------------- #
+def _parse_datetime(raw: str | None) -> datetime | None:
+    """Parse an ISO-8601 date/datetime as UTC.
+
+    Accepts ``YYYY-MM-DD`` (midnight UTC), naive datetimes (assumed UTC) and
+    ``Z``/offset suffixes. Returns None for blank/unparseable values.
+    """
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _parse_since_until(
+    since_raw: str | None, until_raw: str | None
+) -> tuple[datetime | None, datetime | None]:
+    """Parse ``--since``/``--until`` into a half-open UTC window [since, until).
+
+    Date-only values denote whole days: ``--since 2026-12-19`` starts at 00:00
+    UTC that day and ``--until 2026-12-26`` ends at 00:00 UTC the following day
+    (i.e. all of Dec 26 is included). Datetime values are inclusive at both
+    ends (the upper bound moves 1 microsecond past the given instant).
+    Raises ValueError on unparseable input or when since >= until.
+    """
+    since = _parse_datetime(since_raw) if since_raw else None
+    until = _parse_datetime(until_raw) if until_raw else None
+    if since_raw and since is None:
+        raise ValueError(f"unparseable --since value: {since_raw!r}")
+    if until_raw and until is None:
+        raise ValueError(f"unparseable --until value: {until_raw!r}")
+    until_exclusive = until
+    until_is_date_only = False
+    if until is not None and until_raw:
+        text = until_raw.strip()
+        until_is_date_only = "T" not in text and " " not in text
+        until_exclusive = until + (
+            timedelta(days=1) if until_is_date_only else timedelta(microseconds=1)
+        )
+    if since is not None and until is not None:
+        # Date-only --until denotes a whole day, so --since may equal its
+        # start; datetime --until is an inclusive instant, so --since must
+        # strictly precede it (equal instants would give a 1-microsecond
+        # window, almost certainly a mistake).
+        limit = until_exclusive if until_is_date_only else until
+        if since >= limit:
+            raise ValueError(
+                f"--since ({since_raw!r}) must be before --until ({until_raw!r})"
+            )
+    return since, until_exclusive
+
+
+def _parse_filter_arg(raw: str) -> tuple[str, list[str]]:
+    """Parse one ``--filter COL=V1,V2`` argument into (column, values).
+
+    Comma-separated values are OR'ed; a blank value matches blank cells.
+    Raises ValueError on a missing ``=`` or empty column name.
+    """
+    col, sep, values = raw.partition("=")
+    col = col.strip()
+    if not sep or not col:
+        raise ValueError(
+            f"invalid --filter {raw!r}: expected COL=V1,V2 "
+            "(e.g. run_source=benchmark_agent,agent_gradio)"
+        )
+    return col, [v.strip() for v in values.split(",")]
+
+
+def apply_row_filters(
+    rows: list[dict[str, str]], filters: dict[str, list[str]]
+) -> tuple[list[dict[str, str]], int]:
+    """Keep rows matching ALL filters (AND); values within a filter are OR'ed.
+
+    Returns (kept_rows, n_excluded).
+    """
+    if not filters:
+        return rows, 0
+    kept: list[dict[str, str]] = []
+    for row in rows:
+        for col, values in filters.items():
+            if (row.get(col) or "").strip() not in values:
+                break
+        else:
+            kept.append(row)
+    return kept, len(rows) - len(kept)
+
+
+def apply_time_filter(
+    rows: list[dict[str, str]],
+    *,
+    time_col: str,
+    since: datetime | None,
+    until_exclusive: datetime | None,
+) -> tuple[list[dict[str, str]], int, int]:
+    """Keep rows whose ``time_col`` falls in the half-open [since, until) window.
+
+    Returns (kept_rows, n_out_of_window, n_unparseable_timestamp). Rows with a
+    missing/unparseable timestamp are dropped (and counted) whenever a window
+    bound is active.
+    """
+    if since is None and until_exclusive is None:
+        return rows, 0, 0
+    kept: list[dict[str, str]] = []
+    out_of_window = 0
+    unparseable = 0
+    for row in rows:
+        dt = _parse_datetime(row.get(time_col))
+        if dt is None:
+            unparseable += 1
+        elif since is not None and dt < since:
+            out_of_window += 1
+        elif until_exclusive is not None and dt >= until_exclusive:
+            out_of_window += 1
+        else:
+            kept.append(row)
+    return kept, out_of_window, unparseable
 
 
 # --------------------------------------------------------------------------- #
@@ -342,6 +577,22 @@ def permutation_test_p(
         if abs(s) >= abs(obs) - tol:
             count += 1
     return (count + 1) / (n_permutations + 1), "monte_carlo"
+
+
+def _min_p_possible_permutation(
+    n_pairs: int, perm_method: str, n_permutations: int
+) -> float:
+    """Smallest p-value the paired permutation test can return for this n.
+
+    Exact sign-flip enumeration always counts the observed mask and its
+    negation, so the floor is ``2/2^n``; Monte Carlo uses the +1 correction
+    floor ``1/(n_permutations + 1)``.
+    """
+    if n_pairs <= 0:
+        return 1.0
+    if perm_method == "exact":
+        return 2.0 / (2.0**n_pairs)
+    return 1.0 / (n_permutations + 1)
 
 
 def bootstrap_mean_diff_ci(
@@ -579,6 +830,7 @@ def compare_metric(
     n_boot: int,
     seed: int,
     alpha: float,
+    notes: list[str],
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     configs = sorted(configs)
@@ -586,16 +838,32 @@ def compare_metric(
     # Omnibus test across all k configs (complete blocks only).
     if len(configs) >= 3:
         blocks: list[list[float]] = []
+        repeated_run_tasks = 0
         for task in sorted(table):
             vals: list[float] = []
             for config in configs:
-                v = _config_value(table[task].get(config), kind, metric, aggregate)
-                if v is None:
+                cell = table[task].get(config)
+                if kind == "binary" and cell is not None and cell.get("n_runs", 0) > 1:
+                    # Cochran's Q assumes dichotomous 0/1 responses; cells
+                    # aggregated over repeated runs hold pass rates, which are
+                    # not valid input — exclude the task from the omnibus.
+                    repeated_run_tasks += 1
+                    vals = []
+                    break
+                v = _config_value(cell, kind, metric, aggregate)
+                if v is None or (kind == "binary" and v not in (0.0, 1.0)):
                     vals = []
                     break
                 vals.append(v)
             if vals:
                 blocks.append(vals)
+        if kind == "binary" and repeated_run_tasks and len(blocks) < min_pairs:
+            notes.append(
+                f"{metric}: binary omnibus (Cochran's Q) skipped - "
+                f"{repeated_run_tasks} task(s) have repeated runs per config, "
+                "so their cells hold pass rates rather than 0/1 responses. "
+                "Run single-repeat suites or rely on the pairwise tests."
+            )
         if len(blocks) >= min_pairs:
             columns = [[block[j] for block in blocks] for j in range(len(configs))]
             if kind == "metrics":
@@ -613,6 +881,7 @@ def compare_metric(
                         "config_a": "ALL_CONFIGS",
                         "config_b": "",
                         "n_pairs": len(blocks),
+                        "min_p_possible": None,  # asymptotic chi-square: no exact floor
                         "mean_a": None,
                         "mean_b": None,
                         "mean_diff": None,
@@ -655,6 +924,7 @@ def compare_metric(
                 "config_a": config_a,
                 "config_b": config_b,
                 "n_pairs": len(tasks),
+                "min_p_possible": None,
                 "mean_a": _mean(va),
                 "mean_b": _mean(vb),
                 "mean_diff": _mean(diffs),
@@ -688,6 +958,9 @@ def compare_metric(
                     p_sign=sign_test_p(diffs),
                     ci_low=lo,
                     ci_high=hi,
+                    min_p_possible=_min_p_possible_permutation(
+                        len(tasks), perm_method, n_permutations
+                    ),
                     primary_test="paired_permutation",
                     primary_p=p_perm,
                     method=f"perm={perm_method};wilcoxon={w_method}",
@@ -698,10 +971,14 @@ def compare_metric(
                     b = sum(1 for x, y in zip(va, vb) if x == 1.0 and y == 0.0)
                     c = sum(1 for x, y in zip(va, vb) if x == 0.0 and y == 1.0)
                     p_m = mcnemar_exact_p(b, c)
+                    n_discordant = b + c
                     row.update(
                         p_mcnemar=p_m,
                         discordant_b=b,
                         discordant_c=c,
+                        min_p_possible=(
+                            2.0 / (2.0**n_discordant) if n_discordant else 1.0
+                        ),
                         primary_test="mcnemar_exact",
                         primary_p=p_m,
                         method="exact_binomial",
@@ -717,6 +994,9 @@ def compare_metric(
                         p_permutation=p_perm,
                         ci_low=lo,
                         ci_high=hi,
+                        min_p_possible=_min_p_possible_permutation(
+                            len(tasks), perm_method, n_permutations
+                        ),
                         primary_test="paired_permutation_on_pass_rate",
                         primary_p=p_perm,
                         method=f"perm={perm_method}",
@@ -733,6 +1013,7 @@ def run_comparison(
     metrics: Sequence[str],
     binary_cols: Sequence[str],
     configs_filter: Sequence[str] | None,
+    within_cols: Sequence[str] = (),
     aggregate: str,
     min_pairs: int,
     n_permutations: int,
@@ -758,37 +1039,55 @@ def run_comparison(
                 f"--configs not found in CSV: {sorted(missing)}\nAvailable: {all_configs}"
             )
 
+    # Optional stratification (--within-cols): group configs by those column
+    # values so only configs sharing them are compared (e.g. langgraph vs pi
+    # within each model). Within cols must be a subset of config cols so the
+    # group key is well-defined by the config label.
+    config_groups: list[tuple[str, list[str]]] = [("", list(all_configs))]
+    if within_cols:
+        not_in_config = [c for c in within_cols if c not in config_cols]
+        if not_in_config:
+            raise SystemExit(
+                "--within-cols must be a subset of --config-cols; "
+                f"not in --config-cols: {not_in_config}"
+            )
+        key_of: dict[str, str] = {}
+        for row in rows:
+            label = _config_label(row, config_cols)
+            key_of.setdefault(label, _config_label(row, within_cols))
+        grouped: dict[str, list[str]] = {}
+        for config in all_configs:
+            grouped.setdefault(key_of.get(config, "-"), []).append(config)
+        config_groups = [(key, grouped[key]) for key in sorted(grouped)]
+
     out_rows: list[dict[str, Any]] = []
-    for metric in metrics:
-        out_rows.extend(
-            compare_metric(
+    notes: list[str] = []
+
+    def _compare(kind: str, metric: str) -> None:
+        for group_key, group_configs in config_groups:
+            new_rows = compare_metric(
                 table,
                 metric=metric,
-                kind="metrics",
-                configs=all_configs,
+                kind=kind,
+                configs=group_configs,
                 aggregate=aggregate,
                 min_pairs=min_pairs,
                 n_permutations=n_permutations,
                 n_boot=n_boot,
                 seed=seed,
                 alpha=alpha,
+                notes=notes,
             )
-        )
+            if group_key:
+                for r in new_rows:
+                    if r["scope"] == "omnibus":
+                        r["config_a"] = f"ALL_CONFIGS[{group_key}]"
+            out_rows.extend(new_rows)
+
+    for metric in metrics:
+        _compare("metrics", metric)
     for col in binary_cols:
-        out_rows.extend(
-            compare_metric(
-                table,
-                metric=col,
-                kind="binary",
-                configs=all_configs,
-                aggregate=aggregate,
-                min_pairs=min_pairs,
-                n_permutations=n_permutations,
-                n_boot=n_boot,
-                seed=seed,
-                alpha=alpha,
-            )
-        )
+        _compare("binary", col)
 
     # FDR adjustment on primary p-values.
     if fdr_scope == "all":
@@ -814,6 +1113,8 @@ def run_comparison(
         "metrics": list(metrics),
         "binary_cols": list(binary_cols),
         "configs": all_configs,
+        "within_cols": list(within_cols),
+        "n_config_groups": len(config_groups),
         "n_tasks": len(table),
         "n_rows": len(rows),
         "aggregate": aggregate,
@@ -824,6 +1125,7 @@ def run_comparison(
         "n_boot": n_boot,
         "seed": seed,
         "scipy_available": _sp is not None,
+        "notes": notes,
         "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     return out_rows, meta
@@ -845,21 +1147,24 @@ def _fmt(value: Any, digits: int = 4) -> str:
 def print_table(out_rows: list[dict[str, Any]], alpha: float) -> None:
     header = (
         f"{'metric':28s} {'scope':8s} {'config_a':24s} {'config_b':24s} "
-        f"{'n':>3s} {'mean_diff':>10s} {'p_perm':>8s} {'p_wilc':>8s} {'p_sign':>8s} "
-        f"{'p_mcnem':>8s} {'q':>8s} {'sig':>4s}"
+        f"{'n':>3s} {'min_p':>7s} {'mean_diff':>10s} {'p_perm':>8s} {'p_wilc':>8s} "
+        f"{'p_sign':>8s} {'p_mcnem':>8s} {'q':>8s} {'sig':>4s}"
     )
     print(header)
     print("-" * len(header))
     for row in out_rows:
+        min_p = row.get("min_p_possible")
         sig = ""
         if row["significant_at_alpha"] is True:
             sig = f"p<{alpha}"
         elif row["significant_at_alpha"] is False:
-            sig = "ns"
+            # "np" = not possible: even the best-case p exceeds alpha.
+            sig = "np" if (min_p is not None and min_p > alpha) else "ns"
         print(
             f"{row['metric'][:28]:28s} {row['scope'][:8]:8s} "
             f"{row['config_a'][:24]:24s} {row['config_b'][:24]:24s} "
-            f"{row['n_pairs']:>3d} {_fmt(row['mean_diff'], 4):>10s} "
+            f"{row['n_pairs']:>3d} {_fmt(min_p, 3):>7s} "
+            f"{_fmt(row['mean_diff'], 4):>10s} "
             f"{_fmt(row['p_permutation']):>8s} {_fmt(row['p_wilcoxon']):>8s} "
             f"{_fmt(row['p_sign']):>8s} {_fmt(row['p_mcnemar']):>8s} "
             f"{_fmt(row['q_value']):>8s} {sig:>4s}"
@@ -932,6 +1237,49 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Comma-separated config labels to restrict the comparison to (default: all).",
     )
     p.add_argument(
+        "--since",
+        default=None,
+        help="Only include rows at/after this UTC time on --time-col "
+        "(YYYY-MM-DD or ISO datetime; date-only means the whole day).",
+    )
+    p.add_argument(
+        "--until",
+        default=None,
+        help="Only include rows up to this UTC time on --time-col "
+        "(YYYY-MM-DD includes the whole day; datetimes are inclusive).",
+    )
+    p.add_argument(
+        "--time-col",
+        default=DEFAULT_TIME_COL,
+        help="Timestamp column for --since/--until (default: "
+        + DEFAULT_TIME_COL
+        + ").",
+    )
+    p.add_argument(
+        "--filter",
+        action="append",
+        default=[],
+        metavar="COL=V1,V2",
+        help="Keep only rows matching this column filter (repeatable; "
+        "comma-separated values are OR'ed, repeated filters are AND'ed; a "
+        "blank value matches blank cells). E.g. "
+        "--filter run_source=benchmark_agent,agent_gradio.",
+    )
+    p.add_argument(
+        "--within-cols",
+        default=None,
+        help="Comma-separated config columns to stratify by: only configs "
+        "sharing these values are compared (must be a subset of --config-cols). "
+        "E.g. --config-cols model_name,agent_orchestrator "
+        "--within-cols model_name.",
+    )
+    p.add_argument(
+        "--exclude-workflow-incomplete",
+        action="store_true",
+        help="Drop rows with a truthy workflow_incomplete flag before comparing, "
+        "so technical failures (crashes, timeouts) do not count as binary fails.",
+    )
+    p.add_argument(
         "--aggregate",
         choices=("mean", "median"),
         default="mean",
@@ -992,8 +1340,59 @@ def main(argv: list[str] | None = None) -> int:
     metrics = _split_csv_arg(args.metrics, DEFAULT_METRICS)
     binary_cols = _split_csv_arg(args.binary, DEFAULT_BINARY)
     configs_filter = _split_csv_arg(args.configs, ()) or None
+    within_cols = _split_csv_arg(args.within_cols, ())
+    filters: dict[str, list[str]] = {}
+    for raw_filter in args.filter:
+        try:
+            col, values = _parse_filter_arg(raw_filter)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        filters.setdefault(col, []).extend(values)
+    try:
+        since, until_exclusive = _parse_since_until(args.since, args.until)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
     rows = load_rows(csv_path)
+    if not rows:
+        print(f"CSV has no data rows: {csv_path}", file=sys.stderr)
+        return 2
+    required_cols = [args.task_col, *config_cols, *metrics, *binary_cols]
+    required_cols += list(filters)
+    if since is not None or until_exclusive is not None:
+        required_cols.append(args.time_col)
+    missing = _missing_columns(rows, required_cols)
+    if missing:
+        print(
+            "Requested column(s) not found in CSV header: "
+            + ", ".join(missing)
+            + "\nAvailable columns: "
+            + ", ".join(sorted(rows[0].keys())),
+            file=sys.stderr,
+        )
+        return 2
+    excluded_by_filter = 0
+    if filters:
+        rows, excluded_by_filter = apply_row_filters(rows, filters)
+    excluded_out_of_window = 0
+    excluded_unparseable_time = 0
+    if since is not None or until_exclusive is not None:
+        rows, excluded_out_of_window, excluded_unparseable_time = apply_time_filter(
+            rows,
+            time_col=args.time_col,
+            since=since,
+            until_exclusive=until_exclusive,
+        )
+    if not rows:
+        print("No rows remain after --filter/--since/--until.", file=sys.stderr)
+        return 2
+    excluded_incomplete = 0
+    if args.exclude_workflow_incomplete:
+        before = len(rows)
+        rows = [r for r in rows if not _is_truthy(r.get("workflow_incomplete"))]
+        excluded_incomplete = before - len(rows)
     out_rows, meta = run_comparison(
         rows,
         task_col=args.task_col,
@@ -1001,6 +1400,7 @@ def main(argv: list[str] | None = None) -> int:
         metrics=metrics,
         binary_cols=binary_cols,
         configs_filter=configs_filter,
+        within_cols=within_cols,
         aggregate=args.aggregate,
         min_pairs=args.min_pairs,
         n_permutations=args.n_permutations,
@@ -1010,17 +1410,52 @@ def main(argv: list[str] | None = None) -> int:
         fdr_scope=args.fdr_scope,
     )
     meta["csv"] = str(csv_path)
+    meta["excluded_workflow_incomplete_rows"] = excluded_incomplete
+    meta["filters"] = filters
+    meta["excluded_by_filter_rows"] = excluded_by_filter
+    meta["since"] = args.since
+    meta["until"] = args.until
+    meta["time_col"] = args.time_col
+    meta["excluded_out_of_window_rows"] = excluded_out_of_window
+    meta["excluded_unparseable_timestamp_rows"] = excluded_unparseable_time
     print(
         f"Loaded {meta['n_rows']} rows, {meta['n_tasks']} tasks, configs: {meta['configs']}"
     )
+    if excluded_by_filter:
+        print(f"Excluded {excluded_by_filter} row(s) by --filter.")
+    if excluded_out_of_window or excluded_unparseable_time:
+        print(
+            f"Excluded {excluded_out_of_window} row(s) outside the "
+            f"--since/--until window on {args.time_col} and "
+            f"{excluded_unparseable_time} row(s) with a missing/unparseable "
+            "timestamp."
+        )
+    if excluded_incomplete:
+        print(f"Excluded {excluded_incomplete} workflow_incomplete row(s).")
     print(
         f"scipy: {'available' if meta['scipy_available'] else 'not available (stdlib exact fallbacks)'}"
     )
     print()
     if out_rows:
         print_table(out_rows, args.alpha)
+        underpowered = [
+            r
+            for r in out_rows
+            if r.get("min_p_possible") is not None and r["min_p_possible"] > args.alpha
+        ]
+        if underpowered:
+            print()
+            print(
+                f"WARNING: {len(underpowered)} comparison(s) cannot reach "
+                f"alpha={args.alpha} (min possible p exceeds alpha - see min_p "
+                "column, 'np' rows). Add gold tasks or single-run repeats; "
+                "with 3 tasks the exact paired floor is p=0.25.",
+                file=sys.stderr,
+            )
     else:
         print("No comparisons met --min-pairs.")
+    for note in meta.get("notes", []):
+        print(f"NOTE: {note}", file=sys.stderr)
     if not args.no_write:
         out_prefix = (
             args.out or (_EVAL_DIR / "outputs" / "run_stats_comparison")
