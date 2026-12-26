@@ -81,6 +81,10 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "ocr_gold_recall_iou75",
     "ocr_gold_precision_iou75",
     "ocr_gold_iou75_skipped",
+    "ocr_gold_f1_cov90",
+    "ocr_gold_recall_cov90",
+    "ocr_gold_precision_cov90",
+    "ocr_gold_cov90_skipped",
     "policy_extraction_must_redact_f1",
     "policy_extraction_deny_list_f1",
     "run_dir",
@@ -248,7 +252,7 @@ def _pass_threshold_columns() -> dict[str, str]:
     }
 
 
-def _hybrid_ocr_env_columns() -> dict[str, str]:
+def _ambient_hybrid_ocr_env() -> dict[str, str]:
     """Effective HYBRID_TEXTRACT_BEDROCK_VLM / HYBRID_OCR_CONFIDENCE_THRESHOLD.
 
     Prefers the parsed values from ``tools.config`` (which loads the app config
@@ -270,6 +274,51 @@ def _hybrid_ocr_env_columns() -> dict[str, str]:
         "hybrid_textract_bedrock_vlm": vlm_flag,
         "hybrid_ocr_confidence_threshold": threshold,
     }
+
+
+def _run_hybrid_ocr_env(run_dir: Path) -> dict[str, str] | None:
+    """Per-run HYBRID_TEXTRACT_BEDROCK_VLM stamp captured at run time.
+
+    Checks ``gradio_run_meta.json`` / ``app_run_meta.json`` (written by the
+    post-run eval) and the manifest's ``run_hybrid_*`` overlay. Returns None
+    when the run predates per-run stamping, so callers fall back to the ambient
+    env value (which only reflects the env at CSV rebuild time).
+    """
+    for filename, flag_key, thr_key in (
+        (
+            "gradio_run_meta.json",
+            "hybrid_textract_bedrock_vlm",
+            "hybrid_ocr_confidence_threshold",
+        ),
+        (
+            "app_run_meta.json",
+            "hybrid_textract_bedrock_vlm",
+            "hybrid_ocr_confidence_threshold",
+        ),
+        (
+            "manifest.json",
+            "run_hybrid_textract_bedrock_vlm",
+            "run_hybrid_ocr_confidence_threshold",
+        ),
+    ):
+        data = _read_run_json(run_dir, filename)
+        if data is None:
+            continue
+        if flag_key in data:
+            return {
+                "hybrid_textract_bedrock_vlm": _coerce_bool_csv(data.get(flag_key)),
+                "hybrid_ocr_confidence_threshold": str(data.get(thr_key) or "").strip(),
+            }
+    return None
+
+
+def _hybrid_ocr_env_columns(run_dir: Path | None = None) -> dict[str, str]:
+    """HYBRID_TEXTRACT_BEDROCK_VLM columns, per-run stamp first, ambient env second."""
+    if run_dir is not None:
+        stamped = _run_hybrid_ocr_env(run_dir)
+        if stamped is not None:
+            return stamped
+    return _ambient_hybrid_ocr_env()
 
 
 def app_version_from_pyproject() -> str:
@@ -599,6 +648,22 @@ def _fill_deterministic_tier_columns(
         # values into a position-aware column.
         row["ocr_gold_iou75_skipped"] = True
 
+    ocr_cov90 = _read_run_json(run_dir, "ocr_gold_cov90.json")
+    if ocr_cov90 is not None:
+        if ocr_cov90.get("skipped"):
+            row["ocr_gold_cov90_skipped"] = True
+        else:
+            row["ocr_gold_f1_cov90"] = ocr_cov90.get("f1", "")
+            row["ocr_gold_recall_cov90"] = ocr_cov90.get("recall", "")
+            row["ocr_gold_precision_cov90"] = ocr_cov90.get("precision", "")
+            row["ocr_gold_cov90_skipped"] = False
+    elif _is_truthy_metric(_metric_field(metrics, "ocr_gold", "skipped")) or (
+        ocr is not None and ocr.get("skipped")
+    ):
+        # No ocr_gold_cov90.json (pre-refresh run): mirror the text-only skip
+        # flag but leave the cov90 scores blank.
+        row["ocr_gold_cov90_skipped"] = True
+
     ext = _read_run_json(run_dir, "policy_extraction.json")
     if ext is not None:
         must = ext.get("must_redact") or {}
@@ -734,7 +799,7 @@ def append_eval_run_summary_row(
         "follow_up_steer_count": summary.get("follow_up_steer_count", ""),
         "run_source": run_source,
         **_benchmark_csv_metadata(),
-        **_hybrid_ocr_env_columns(),
+        **_hybrid_ocr_env_columns(run_dir),
         "app_version": app_version_from_pyproject(),
         "run_timestamp_utc": _run_timestamp_from_dir(run_dir),
         "summary_appended_at_utc": _utc_now_iso(),

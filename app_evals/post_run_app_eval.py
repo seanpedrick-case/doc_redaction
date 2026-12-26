@@ -30,6 +30,7 @@ from run_agent_regression import (
     GateSummary,
     _ensure_agent_imports,
     discover_artifacts,
+    effective_hybrid_ocr_env,
     run_deterministic_gates,
     write_run_artifacts,
 )
@@ -301,6 +302,9 @@ def write_app_post_run_eval(
         "encourage_vlm_signatures": None,
         "eval_profile": "app_gradio",
     }
+    hybrid_vlm_flag, hybrid_threshold = effective_hybrid_ocr_env()
+    meta["hybrid_textract_bedrock_vlm"] = hybrid_vlm_flag
+    meta["hybrid_ocr_confidence_threshold"] = hybrid_threshold
     (run_dir / "app_run_meta.json").write_text(
         json.dumps(meta, indent=2), encoding="utf-8"
     )

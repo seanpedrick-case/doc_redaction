@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from pi_test_support import ensure_agent_redact_paths, ensure_gradio_importable
 
 ensure_agent_redact_paths()
@@ -986,3 +987,56 @@ def test_verify_coverage_repeated_term_checks_every_occurrence(tmp_path):
     assert report.pass_strict is False
     assert len(report.pages["1"].uncovered_terms) == 1
     assert report.pages["1"].uncovered_terms[0].word_y0 == 0.80
+
+
+def test_resolve_workspace_path_rejects_windows_invalid_segments(tmp_path, monkeypatch):
+    """WinError 267 regression: invalid segments raise ValueError, never OSError."""
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_SESSION_WORKSPACE", "1")
+    for bad in (
+        "output_redact/page 1: notes",  # colon in final segment (WinError 267)
+        "redact/doc: review/output_redact",  # colon mid-path
+        "output_redact/fix.",  # trailing dot
+        "output_redact /fix",  # trailing space in a middle segment
+        "output_redact/CON",  # reserved device name
+        "output_redact/con.txt",  # reserved name with extension
+        "output_redact/a<b>.py",  # invalid character
+    ):
+        with pytest.raises(ValueError):
+            _resolve_workspace_path("sess", bad)
+
+
+def test_resolve_workspace_path_accepts_normal_relative_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_SESSION_WORKSPACE", "1")
+    candidate = _resolve_workspace_path(
+        "sess", "redact/doc/output_redact/fix_review.py"
+    )
+    expected = (
+        tmp_path / "sess" / "redact" / "doc" / "output_redact" / "fix_review.py"
+    ).resolve()
+    assert candidate == expected
+
+
+def test_write_workspace_text_invalid_segment_returns_error_payload(
+    tmp_path, monkeypatch
+):
+    """The WinError 267 crash path: tool returns an error payload, never raises."""
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_SESSION_WORKSPACE", "1")
+    reset_langgraph_tool_session_state("sess")
+    out = write_workspace_text(
+        "output_redact/page 1: notes.py", "print(1)\n", session_hash="sess"
+    )
+    data = json.loads(out)
+    assert "error" in data
+    assert "Windows" in data["error"]
+
+
+def test_ensure_workspace_output_dir_invalid_segment_raises_valueerror(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENT_SESSION_WORKSPACE", "1")
+    with pytest.raises(ValueError):
+        _ensure_workspace_output_dir("sess", "output_redact/page 1: notes")

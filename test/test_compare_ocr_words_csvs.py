@@ -12,9 +12,12 @@ if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
 from compare_ocr_words_csvs import (  # noqa: E402
+    WordRow,
     compare_ocr_gold_for_run,
     compare_ocr_words_csvs,
     ocr_method_mismatch,
+    word_bbox_gold_coverage,
+    word_bbox_iou,
 )
 
 
@@ -93,3 +96,62 @@ def test_compare_ocr_gold_for_run_writes_skipped(tmp_path: Path) -> None:
     run.mkdir()
     report = compare_ocr_gold_for_run(gold_case_dir=fixture, run_dir=run)
     assert report.skipped is True
+
+
+def _word(text: str, x0: float, y0: float, x1: float, y1: float) -> WordRow:
+    return WordRow(
+        page=1,
+        text_norm=text.lower(),
+        text_raw=text,
+        x0=x0,
+        y0=y0,
+        x1=x1,
+        y1=y1,
+        source_index=0,
+    )
+
+
+def test_word_bbox_gold_coverage_padded_box_scores_one() -> None:
+    gold = _word("Hello", 0.10, 0.20, 0.20, 0.30)
+    # Observed box spans the whole line: covers the gold word fully.
+    padded = _word("Hello", 0.00, 0.20, 0.50, 0.30)
+    assert word_bbox_gold_coverage(gold, padded) == 1.0
+    # ...while IoU is low because the union is dominated by the padding.
+    assert word_bbox_iou(gold, padded) < 0.25
+
+
+def test_compare_ocr_words_iou75_rejects_padded_box_cov90_accepts(
+    tmp_path: Path,
+) -> None:
+    gold = tmp_path / "gold.csv"
+    obs = tmp_path / "obs.csv"
+    _write_ocr_csv(
+        gold, [(1, "Hello", 0.1, 0.2, 0.2, 0.3), (1, "World", 0.3, 0.2, 0.4, 0.3)]
+    )
+    # Same words, correct order, but each observed box is the entire line.
+    _write_ocr_csv(
+        obs, [(1, "Hello", 0.0, 0.2, 0.5, 0.3), (1, "World", 0.0, 0.2, 0.5, 0.3)]
+    )
+    strict = compare_ocr_words_csvs(gold, obs, bbox_iou_threshold=0.75)
+    assert strict.matched == 0
+    assert strict.f1 == 0.0
+    cov90 = compare_ocr_words_csvs(
+        gold, obs, bbox_iou_threshold=0, gold_coverage_threshold=0.9
+    )
+    assert cov90.matched == 2
+    assert cov90.f1 == 1.0
+    assert cov90.gold_coverage_threshold == 0.9
+
+
+def test_compare_ocr_words_cov90_rejects_half_covered_word(tmp_path: Path) -> None:
+    gold = tmp_path / "gold.csv"
+    obs = tmp_path / "obs.csv"
+    _write_ocr_csv(gold, [(1, "Alpha", 0.0, 0.0, 0.2, 0.1)])
+    # Covers only the left half of the gold word box.
+    _write_ocr_csv(obs, [(1, "Alpha", 0.0, 0.0, 0.1, 0.1)])
+    cov90 = compare_ocr_words_csvs(
+        gold, obs, bbox_iou_threshold=0, gold_coverage_threshold=0.9
+    )
+    assert cov90.matched == 0
+    text_only = compare_ocr_words_csvs(gold, obs, bbox_iou_threshold=0)
+    assert text_only.matched == 1

@@ -15,6 +15,7 @@ from run_agent_regression import (
     _env_float,
     _env_truthy,
     discover_artifacts,
+    effective_hybrid_ocr_env,
     record_tool_calls_from_events,
     run_deterministic_gates,
     write_run_artifacts,
@@ -74,6 +75,8 @@ def _merge_run_manifest_stack(
     model_name: str = "",
     encourage_vlm_faces: bool | None = None,
     encourage_vlm_signatures: bool | None = None,
+    hybrid_textract_bedrock_vlm: bool | None = None,
+    hybrid_ocr_confidence_threshold: str | None = None,
 ) -> None:
     """Overlay actual run stack onto ``manifest.json`` (gold copy may already exist)."""
     path = run_dir / "manifest.json"
@@ -101,6 +104,15 @@ def _merge_run_manifest_stack(
         data["encourage_vlm_faces"] = bool(encourage_vlm_faces)
     if encourage_vlm_signatures is not None:
         data["encourage_vlm_signatures"] = bool(encourage_vlm_signatures)
+    if hybrid_textract_bedrock_vlm is not None:
+        data["run_hybrid_textract_bedrock_vlm"] = bool(hybrid_textract_bedrock_vlm)
+    if (
+        hybrid_ocr_confidence_threshold is not None
+        and hybrid_ocr_confidence_threshold.strip()
+    ):
+        data["run_hybrid_ocr_confidence_threshold"] = (
+            hybrid_ocr_confidence_threshold.strip()
+        )
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
@@ -231,6 +243,9 @@ def write_session_post_run_eval(
         "encourage_vlm_faces": bool(encourage_vlm_faces),
         "encourage_vlm_signatures": bool(encourage_vlm_signatures),
     }
+    hybrid_vlm_flag, hybrid_threshold = effective_hybrid_ocr_env()
+    meta["hybrid_textract_bedrock_vlm"] = hybrid_vlm_flag
+    meta["hybrid_ocr_confidence_threshold"] = hybrid_threshold
     (run_dir / "gradio_run_meta.json").write_text(
         json.dumps(meta, indent=2), encoding="utf-8"
     )
@@ -243,6 +258,8 @@ def write_session_post_run_eval(
         model_name=stack_model,
         encourage_vlm_faces=encourage_vlm_faces,
         encourage_vlm_signatures=encourage_vlm_signatures,
+        hybrid_textract_bedrock_vlm=hybrid_vlm_flag,
+        hybrid_ocr_confidence_threshold=hybrid_threshold,
     )
 
     gate_summary: GateSummary | None = None

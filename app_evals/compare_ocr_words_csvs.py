@@ -107,6 +107,34 @@ def load_word_rows(path: str | Path) -> list[WordRow]:
     return rows
 
 
+def word_bbox_gold_coverage(a: WordRow, b: WordRow) -> float:
+    """Fraction of the *gold* word box (a) covered by the observed box (b).
+
+    Unlike IoU this does not penalise a larger observed box, so a padded box
+    that fully covers the gold word still scores 1.0 — the redaction-relevant
+    property ("is the word covered?").
+    """
+    if a.page != b.page or not a.has_bbox or not b.has_bbox:
+        return 0.0
+    assert (
+        a.x0 is not None and a.y0 is not None and a.x1 is not None and a.y1 is not None
+    )
+    assert (
+        b.x0 is not None and b.y0 is not None and b.x1 is not None and b.y1 is not None
+    )
+    x0 = max(a.x0, b.x0)
+    y0 = max(a.y0, b.y0)
+    x1 = min(a.x1, b.x1)
+    y1 = min(a.y1, b.y1)
+    inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    if inter <= 0:
+        return 0.0
+    area_a = max(0.0, a.x1 - a.x0) * max(0.0, a.y1 - a.y0)
+    if area_a <= 0:
+        return 0.0
+    return inter / area_a
+
+
 def word_bbox_iou(a: WordRow, b: WordRow) -> float:
     if a.page != b.page or not a.has_bbox or not b.has_bbox:
         return 0.0
@@ -143,6 +171,7 @@ class OcrCompareReport:
     skip_reason: str = ""
     notes: list[str] = field(default_factory=list)
     bbox_iou_threshold: float | None = None
+    gold_coverage_threshold: float | None = None
     unmatched_gold_samples: list[str] = field(default_factory=list)
     unmatched_observed_samples: list[str] = field(default_factory=list)
 
@@ -155,11 +184,15 @@ def compare_ocr_words_csvs(
     observed_csv: str | Path,
     *,
     bbox_iou_threshold: float | None = None,
+    gold_coverage_threshold: float | None = None,
 ) -> OcrCompareReport:
     """
     Match words by ``(page, normalized word_text)`` in file order (1:1 greedy).
 
     When *bbox_iou_threshold* is set, a candidate pair must also meet word bbox IoU.
+    When *gold_coverage_threshold* is set, the observed box must additionally cover
+    at least that fraction of the gold word box (intersection / gold area) — the
+    redaction-relevant "is the word covered?" test, which tolerates padded boxes.
     """
     gold_rows = load_word_rows(gold_csv)
     obs_rows = load_word_rows(observed_csv)
@@ -177,6 +210,9 @@ def compare_ocr_words_csvs(
                 continue
             if bbox_iou_threshold is not None:
                 if word_bbox_iou(g, o) < bbox_iou_threshold:
+                    continue
+            if gold_coverage_threshold is not None:
+                if word_bbox_gold_coverage(g, o) < gold_coverage_threshold:
                     continue
             used_obs.add(oi)
             matched += 1
@@ -206,6 +242,7 @@ def compare_ocr_words_csvs(
         recall=recall,
         f1=f1,
         bbox_iou_threshold=bbox_iou_threshold,
+        gold_coverage_threshold=gold_coverage_threshold,
         unmatched_gold_samples=unmatched_gold[:_SAMPLE_CAP],
         unmatched_observed_samples=unmatched_obs[:_SAMPLE_CAP],
     )
@@ -257,13 +294,15 @@ def compare_ocr_gold_for_run(
     observed_csv: Path | None = None,
     fixture_dir: Path | None = None,
     bbox_iou_threshold: float | None = None,
+    gold_coverage_threshold: float | None = None,
 ) -> OcrCompareReport:
     """Compare gold case OCR to run OCR (always when both CSVs exist).
 
     *bbox_iou_threshold* overrides ``AGENT_EVAL_OCR_IOU_THRESHOLD`` for this
     call (used to also emit a fixed position-aware variant, e.g. IoU 0.75).
     Pass ``0`` to explicitly disable the IoU filter (text-only matching) even
-    when the env var is set.
+    when the env var is set. *gold_coverage_threshold* requires the observed
+    box to cover that fraction of the gold word box (e.g. 0.9).
     """
     if bbox_iou_threshold is not None and bbox_iou_threshold <= 0:
         bbox_iou_threshold = None
@@ -309,6 +348,7 @@ def compare_ocr_gold_for_run(
         bbox_iou_threshold=(
             env_bbox_iou_threshold() if use_env_threshold else bbox_iou_threshold
         ),
+        gold_coverage_threshold=gold_coverage_threshold,
     )
     if notes:
         return OcrCompareReport(
@@ -322,6 +362,7 @@ def compare_ocr_gold_for_run(
             skip_reason=report.skip_reason,
             notes=notes,
             bbox_iou_threshold=report.bbox_iou_threshold,
+            gold_coverage_threshold=report.gold_coverage_threshold,
             unmatched_gold_samples=report.unmatched_gold_samples,
             unmatched_observed_samples=report.unmatched_observed_samples,
         )

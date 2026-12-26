@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Back-calculate position-aware OCR scores (word bbox IoU >= 0.75) for past runs.
+"""Back-calculate position-aware OCR scores for past runs.
 
 For every run dir containing ``ocr_gold.json`` under the runs root, recompute
-the gold-vs-run OCR word comparison at ``bbox_iou_threshold=0.75`` and write
-``ocr_gold_iou75.json`` beside it. Then rebuild ``eval_run_summary.csv`` and
-refresh the metric columns of ``benchmark_run_summary.csv`` in place (base
-columns such as git_commit / settings are preserved), adding the
-``ocr_gold_*_iou75`` columns for all historical runs.
+the gold-vs-run OCR word comparison at ``bbox_iou_threshold=0.75`` (write
+``ocr_gold_iou75.json``) and at text-only matching gated on >= 0.90 gold-box
+coverage (write ``ocr_gold_cov90.json``) beside it. Then rebuild
+``eval_run_summary.csv`` and refresh the metric columns of
+``benchmark_run_summary.csv`` in place (base columns such as git_commit /
+settings are preserved), adding the ``ocr_gold_*_iou75`` / ``ocr_gold_*_cov90``
+columns for all historical runs.
 
 Example::
 
@@ -28,6 +30,7 @@ if str(_EVAL) not in sys.path:
     sys.path.insert(0, str(_EVAL))
 
 IOU75_THRESHOLD = 0.75
+COV90_THRESHOLD = 0.90
 
 
 def _repo_root() -> Path:
@@ -46,7 +49,13 @@ def _iter_run_dirs(runs_root: Path, run_id: str | None) -> list[Path]:
     return sorted(runs_root.rglob("ocr_gold.json"))
 
 
-def refresh_run_ocr_iou75(ocr_json: Path, repo_root: Path) -> dict | None:
+def _refresh_run_ocr_report(
+    ocr_json: Path,
+    repo_root: Path,
+    out_name: str,
+    bbox_iou_threshold: float | None,
+    gold_coverage_threshold: float | None,
+) -> dict | None:
     from compare_ocr_words_csvs import compare_ocr_gold_for_run
     from refresh_eval_geometry import _gold_case_from_run, _resolve_gold_case_dir
 
@@ -56,18 +65,32 @@ def refresh_run_ocr_iou75(ocr_json: Path, repo_root: Path) -> dict | None:
         report = {
             "skipped": True,
             "skip_reason": "no resolvable gold_case dir",
-            "bbox_iou_threshold": IOU75_THRESHOLD,
+            "bbox_iou_threshold": bbox_iou_threshold,
+            "gold_coverage_threshold": gold_coverage_threshold,
         }
     else:
         report = compare_ocr_gold_for_run(
             gold_case_dir=gold_dir,
             run_dir=run_dir,
-            bbox_iou_threshold=IOU75_THRESHOLD,
+            bbox_iou_threshold=bbox_iou_threshold,
+            gold_coverage_threshold=gold_coverage_threshold,
         ).to_dict()
-    (run_dir / "ocr_gold_iou75.json").write_text(
+    (run_dir / out_name).write_text(
         json.dumps(report, indent=2, default=str), encoding="utf-8"
     )
     return report
+
+
+def refresh_run_ocr_iou75(ocr_json: Path, repo_root: Path) -> dict | None:
+    return _refresh_run_ocr_report(
+        ocr_json, repo_root, "ocr_gold_iou75.json", IOU75_THRESHOLD, None
+    )
+
+
+def refresh_run_ocr_cov90(ocr_json: Path, repo_root: Path) -> dict | None:
+    return _refresh_run_ocr_report(
+        ocr_json, repo_root, "ocr_gold_cov90.json", 0, COV90_THRESHOLD
+    )
 
 
 def _refresh_benchmark_run_summary(benchmark_csv: Path, eval_csv: Path) -> int:
@@ -142,7 +165,10 @@ def _refresh_benchmark_run_summary(benchmark_csv: Path, eval_csv: Path) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     repo = _repo_root()
     p = argparse.ArgumentParser(
-        description="Back-fill ocr_gold_iou75.json (OCR word IoU>=0.75) and rebuild CSVs."
+        description=(
+            "Back-fill ocr_gold_iou75.json (word IoU>=0.75) and ocr_gold_cov90.json "
+            "(>=0.90 gold-box coverage) and rebuild CSVs."
+        )
     )
     p.add_argument(
         "--runs-root",
@@ -171,7 +197,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--no-rebuild-csv",
         action="store_true",
-        help="Only write ocr_gold_iou75.json per run.",
+        help="Only write ocr_gold_iou75.json / ocr_gold_cov90.json per run.",
     )
     return p
 
@@ -187,7 +213,8 @@ def main(argv: list[str] | None = None) -> int:
     skipped = 0
     for ocr_json in run_dirs:
         report = refresh_run_ocr_iou75(ocr_json, repo_root)
-        if report is None:
+        cov90 = refresh_run_ocr_cov90(ocr_json, repo_root)
+        if report is None or cov90 is None:
             continue
         if report.get("skipped"):
             skipped += 1
@@ -199,7 +226,9 @@ def main(argv: list[str] | None = None) -> int:
             updated += 1
             print(
                 f"{ocr_json.parent.name}: f1_iou75={report.get('f1'):.4f} "
-                f"recall={report.get('recall'):.4f} precision={report.get('precision'):.4f}"
+                f"recall={report.get('recall'):.4f} precision={report.get('precision'):.4f} "
+                f"f1_cov90={cov90.get('f1'):.4f} recall_cov90={cov90.get('recall'):.4f} "
+                f"precision_cov90={cov90.get('precision'):.4f}"
             )
 
     if not args.no_rebuild_csv:

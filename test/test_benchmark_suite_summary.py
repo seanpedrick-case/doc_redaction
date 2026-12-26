@@ -523,6 +523,49 @@ def test_suite_summary_rows_exclude_skipped_tasks(tmp_path):
     assert geo["n"] == 1 and geo["mean"] == 0.9  # two skipped rows excluded
 
 
+def test_suite_summary_rows_cov90_metrics_resolve_shared_ocr_skip(tmp_path):
+    """ocr_gold_*_cov90 rows have no own _skipped column; the skip flag falls
+    back through the _cov90 suffixes to ocr_gold_skipped, like the iou75 ones."""
+    from run_benchmark_suite import _suite_summary_rows
+
+    csv_path = tmp_path / "eval_run_summary.csv"
+    cols = [
+        "run_source",
+        "benchmark_suite_id",
+        "ocr_gold_f1",
+        "ocr_gold_f1_cov90",
+        "ocr_gold_cov90_skipped",
+        "ocr_gold_skipped",
+    ]
+    rows = [
+        {
+            "run_source": "main_app",
+            "benchmark_suite_id": "s1",
+            "ocr_gold_f1": "0.93",
+            "ocr_gold_f1_cov90": "0.61",
+            "ocr_gold_cov90_skipped": "False",
+            "ocr_gold_skipped": "False",
+        },
+        {
+            "run_source": "main_app",
+            "benchmark_suite_id": "s1",
+            "ocr_gold_f1": "0.90",
+            "ocr_gold_f1_cov90": "0.50",
+            "ocr_gold_cov90_skipped": "True",
+            "ocr_gold_skipped": "True",
+        },
+    ]
+    with csv_path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
+    out = _suite_summary_rows(csv_path, "s1")
+    cov90 = next(r for r in out if r["metric"] == "ocr_gold_f1_cov90")
+    assert cov90["n"] == 1 and cov90["mean"] == 0.61  # skipped row excluded
+    skipped = next(r for r in out if r["metric"] == "ocr_gold_cov90_skipped")
+    assert skipped["kind"] == "bool" and skipped["true_ratio"] == 0.5
+
+
 def test_parse_skip_flag_tolerates_float_strings_but_parse_bool_stays_strict():
     from run_benchmark_suite import _parse_bool, _parse_skip_flag
 
