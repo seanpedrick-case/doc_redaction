@@ -93,6 +93,150 @@ def test_append_eval_run_summary_row(tmp_path, monkeypatch):
     assert set(row.keys()) == set(SUMMARY_CSV_COLUMNS)
 
 
+def _minimal_summary() -> dict:
+    return {
+        "document_name": "doc.pdf",
+        "gold_case": "/gold/example_live",
+        "overall_pass": True,
+        "workflow_incomplete": False,
+        "eval_turn_kind": "initial_task",
+        "follow_up_steer_count": 0,
+        "metrics": [],
+    }
+
+
+def test_append_eval_run_summary_row_cov90_columns(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_EVAL_DEEPEVAL_TRACING", "1")
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+
+    run_dir = tmp_path / "run_20261224_120000"
+    run_dir.mkdir()
+    (run_dir / "eval_summary.json").write_text(
+        json.dumps(_minimal_summary()), encoding="utf-8"
+    )
+    (run_dir / "ocr_gold.json").write_text(
+        json.dumps({"skipped": False, "f1": 0.93, "recall": 0.93, "precision": 0.93}),
+        encoding="utf-8",
+    )
+    (run_dir / "ocr_gold_cov90.json").write_text(
+        json.dumps({"skipped": False, "f1": 0.61, "recall": 0.60, "precision": 0.62}),
+        encoding="utf-8",
+    )
+
+    out = append_eval_run_summary_row(
+        summary=_minimal_summary(),
+        run_dir=run_dir,
+        task_instructions="Redact names",
+        run_id="gradio_cov90_20261224_120000",
+    )
+    with out.open(encoding="utf-8", newline="") as handle:
+        row = list(csv.DictReader(handle))[0]
+    assert float(row["ocr_gold_f1_cov90"]) == 0.61
+    assert float(row["ocr_gold_recall_cov90"]) == 0.60
+    assert float(row["ocr_gold_precision_cov90"]) == 0.62
+    assert row["ocr_gold_cov90_skipped"] == "False"
+
+
+def test_append_eval_run_summary_row_cov90_missing_mirrors_skip(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_EVAL_DEEPEVAL_TRACING", "1")
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+
+    run_dir = tmp_path / "run_20261224_130000"
+    run_dir.mkdir()
+    (run_dir / "eval_summary.json").write_text(
+        json.dumps(_minimal_summary()), encoding="utf-8"
+    )
+    # Pre-refresh run: no ocr_gold_cov90.json; the skip flag mirrors ocr_gold.
+    (run_dir / "ocr_gold.json").write_text(
+        json.dumps({"skipped": True, "skip_reason": "self-score"}), encoding="utf-8"
+    )
+
+    out = append_eval_run_summary_row(
+        summary=_minimal_summary(),
+        run_dir=run_dir,
+        task_instructions="Redact names",
+        run_id="gradio_cov90_missing_20261224_130000",
+    )
+    with out.open(encoding="utf-8", newline="") as handle:
+        row = list(csv.DictReader(handle))[0]
+    assert row["ocr_gold_cov90_skipped"] == "True"
+    assert row["ocr_gold_f1_cov90"] == ""
+
+
+def test_append_eval_run_summary_row_hybrid_stamp_beats_ambient_env(
+    tmp_path, monkeypatch
+):
+    """A per-run hybrid stamp (gradio_run_meta.json / manifest) must override
+    the ambient env value, which only reflects the env at CSV rebuild time."""
+    monkeypatch.setenv("AGENT_EVAL_DEEPEVAL_TRACING", "1")
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+
+    run_dir = tmp_path / "run_20261227_120000"
+    run_dir.mkdir()
+    (run_dir / "eval_summary.json").write_text(
+        json.dumps(_minimal_summary()), encoding="utf-8"
+    )
+    (run_dir / "gradio_run_meta.json").write_text(
+        json.dumps(
+            {
+                "hybrid_textract_bedrock_vlm": False,
+                "hybrid_ocr_confidence_threshold": "80",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out = append_eval_run_summary_row(
+        summary=_minimal_summary(),
+        run_dir=run_dir,
+        task_instructions="Redact names",
+        run_id="gradio_hybrid_stamp_20261227_120000",
+    )
+    with out.open(encoding="utf-8", newline="") as handle:
+        row = list(csv.DictReader(handle))[0]
+    assert row["hybrid_textract_bedrock_vlm"] == "false"
+    assert row["hybrid_ocr_confidence_threshold"] == "80"
+
+
+def test_append_eval_run_summary_row_hybrid_stamp_from_manifest(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_EVAL_DEEPEVAL_TRACING", "1")
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+
+    run_dir = tmp_path / "run_20261227_130000"
+    run_dir.mkdir()
+    (run_dir / "eval_summary.json").write_text(
+        json.dumps(_minimal_summary()), encoding="utf-8"
+    )
+    (run_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "run_hybrid_textract_bedrock_vlm": True,
+                "run_hybrid_ocr_confidence_threshold": "95",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out = append_eval_run_summary_row(
+        summary=_minimal_summary(),
+        run_dir=run_dir,
+        task_instructions="Redact names",
+        run_id="gradio_hybrid_manifest_20261227_130000",
+    )
+    with out.open(encoding="utf-8", newline="") as handle:
+        row = list(csv.DictReader(handle))[0]
+    assert row["hybrid_textract_bedrock_vlm"] == "true"
+    assert row["hybrid_ocr_confidence_threshold"] == "95"
+
+
 def test_run_stack_from_artifacts_and_csv_columns(tmp_path, monkeypatch):
     monkeypatch.delenv("AGENT_DEFAULT_MODEL", raising=False)
     monkeypatch.delenv("AGENT_DEFAULT_PROVIDER", raising=False)

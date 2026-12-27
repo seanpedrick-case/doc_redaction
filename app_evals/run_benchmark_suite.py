@@ -581,6 +581,95 @@ def resolve_benchmark_runs_root(eval_dir: Path, suite_id: str) -> Path:
     return target
 
 
+def _parse_llama_server_cmd(cmd: list[str]) -> dict[str, str]:
+    """Extract model repo / quant / hf-file / temperature from a llama.cpp
+    server command list (as shown in docker-compose_llama_agentic.yml)."""
+    out = {"model_repo": "", "quant": "", "hf_file": "", "temp": ""}
+    args = [str(a) for a in cmd]
+    for i, a in enumerate(args):
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a == "-hf" and nxt:
+            out["model_repo"] = nxt
+            if ":" in nxt:
+                out["quant"] = nxt.rsplit(":", 1)[1]
+        elif a == "--hf-file" and nxt:
+            out["hf_file"] = nxt
+            if not out["quant"]:
+                out["quant"] = nxt.rsplit(".", 1)[0]
+        elif a == "--temp" and nxt:
+            out["temp"] = nxt
+    return out
+
+
+def _detect_running_llama_server(prefer_repo: str = "") -> dict[str, str]:
+    """Best-effort read of a running llama.cpp container's command via docker.
+
+    Returns the parsed ``_parse_llama_server_cmd`` dict for the running model
+    server (preferring one whose repo matches *prefer_repo*), or {} when docker
+    is unavailable or no llama.cpp container is running. Never raises.
+    """
+    import subprocess
+
+    try:
+        ps = subprocess.run(
+            ["docker", "ps", "--format", "{{.ID}} {{.Image}}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    ids = [
+        line.split()[0]
+        for line in (ps.stdout or "").splitlines()
+        if line.split() and "llama.cpp" in line
+    ]
+    if not ids:
+        return {}
+    try:
+        insp = subprocess.run(
+            ["docker", "inspect", *ids], capture_output=True, text=True, timeout=15
+        )
+        data = json.loads(insp.stdout or "[]")
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return {}
+    prefer = (prefer_repo or "").lower()
+    best: dict[str, str] = {}
+    for container in data:
+        cmd = (container.get("Config") or {}).get("Cmd") or []
+        parsed = _parse_llama_server_cmd(cmd)
+        if not (parsed["model_repo"] or parsed["hf_file"]):
+            continue
+        if prefer and prefer in parsed["model_repo"].lower():
+            return parsed
+        if not best:
+            best = parsed
+    return best
+
+
+def _resolve_model_quant(
+    model_quant: str | None,
+    model: str | None,
+    chosen_ocr_model: str | None,
+) -> str:
+    """Quant file / :QUANT tag of the served local model.
+
+    Explicit ``--model-quant`` (or $BENCHMARK_MODEL_QUANT) wins; otherwise derive
+    the tag from a ":QUANT" suffix on the model name (e.g.
+    ``unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS`` -> ``UD-IQ4_XS``), matching the
+    compose ``-hf repo:quant`` / ``--hf-file`` setting for that model service.
+    """
+    explicit = (model_quant or "").strip()
+    if explicit:
+        return explicit
+    for cand in (model or "", chosen_ocr_model or ""):
+        if ":" in cand:
+            tag = cand.rsplit(":", 1)[1].strip()
+            if tag:
+                return tag
+    return ""
+
+
 def _set_benchmark_csv_env(suite_id: str, git_commit: str) -> None:
     os.environ["BENCHMARK_SUITE_ID"] = suite_id
     os.environ["BENCHMARK_GIT_COMMIT"] = git_commit
@@ -1591,6 +1680,14 @@ _SUITE_SUMMARY_METRIC_COLUMNS: tuple[str, ...] = (
     "ocr_gold_recall",
     "ocr_gold_precision",
     "ocr_gold_skipped",
+    "ocr_gold_f1_iou75",
+    "ocr_gold_recall_iou75",
+    "ocr_gold_precision_iou75",
+    "ocr_gold_iou75_skipped",
+    "ocr_gold_f1_cov90",
+    "ocr_gold_recall_cov90",
+    "ocr_gold_precision_cov90",
+    "ocr_gold_cov90_skipped",
     "policy_extraction_must_redact_f1",
     "policy_extraction_deny_list_f1",
     "follow_up_steer_count",
@@ -1674,7 +1771,21 @@ def _suite_summary_rows(
             skip_col = f"{metric}_skipped"
             if not surface_rows or skip_col not in surface_rows[0]:
                 base = metric
-                for suffix in ("_f1", "_recall", "_precision", "_score", "_pass"):
+                for suffix in (
+                    "_f1_iou75",
+                    "_recall_iou75",
+                    "_precision_iou75",
+                    "_iou75",
+                    "_f1_cov90",
+                    "_recall_cov90",
+                    "_precision_cov90",
+                    "_cov90",
+                    "_f1",
+                    "_recall",
+                    "_precision",
+                    "_score",
+                    "_pass",
+                ):
                     if base.endswith(suffix):
                         base = base[: -len(suffix)]
                         break
@@ -1901,6 +2012,8 @@ _BENCHMARK_RUN_SUMMARY_BASE_COLUMNS: tuple[str, ...] = (
     "pii_llm_model",
     "chosen_local_ocr_model",
     "chosen_ocr_model",
+    "model_quant",
+    "model_temperature",
     "pii_method_by_case",
     "doc_redaction_gradio_url",
     "suite_total_duration_s",
@@ -1965,6 +2078,8 @@ def _benchmark_run_summary_base_row(
         "pii_llm_model": overrides.get("pii_llm_model") or "",
         "chosen_local_ocr_model": overrides.get("chosen_local_ocr_model") or "",
         "chosen_ocr_model": overrides.get("chosen_ocr_model") or "",
+        "model_quant": env.get("model_quant") or "",
+        "model_temperature": env.get("model_temperature") or "",
         "pii_method_by_case": json.dumps(env.get("pii_method_by_case") or {}),
         "doc_redaction_gradio_url": env.get("doc_redaction_gradio_url") or "",
         **thresholds,
@@ -2287,6 +2402,11 @@ def _run_benchmark_suite_inner(
         or None,
         "agent_llm_base_url": (os.environ.get("AGENT_LLAMA_BASE_URL") or "").strip()
         or None,
+        "model_quant": (os.environ.get("BENCHMARK_MODEL_QUANT") or "").strip() or None,
+        "model_temperature": (
+            os.environ.get("BENCHMARK_MODEL_TEMPERATURE") or ""
+        ).strip()
+        or None,
         "deepeval_openai_base_url": _env_first(
             "DEEPEVAL_OPENAI_BASE_URL", "OPENAI_BASE_URL"
         )
@@ -2547,6 +2667,29 @@ def _build_parser(*, include_agent_env: bool = True) -> argparse.ArgumentParser:
             include_agent_env=include_agent_env,
         ),
         help="Agent LLM model (default: $BENCHMARK_MODEL / $AGENT_DEFAULT_MODEL).",
+    )
+    p.add_argument(
+        "--model-quant",
+        default=_env_default(
+            "BENCHMARK_MODEL_QUANT",
+            include_agent_env=include_agent_env,
+        ),
+        help="Quant file / :QUANT tag of the local (llama.cpp) model actually served "
+        "(the :quant suffix on -hf or the --hf-file value in "
+        "docker-compose_llama_agentic.yml, e.g. UD-IQ4_XS). Recorded as model_quant "
+        "on benchmark_run_summary.csv / eval_run_summary.csv. Default: "
+        "$BENCHMARK_MODEL_QUANT, else the :suffix of --model / --chosen-ocr-model.",
+    )
+    p.add_argument(
+        "--model-temperature",
+        default=_env_default(
+            "BENCHMARK_MODEL_TEMPERATURE",
+            include_agent_env=include_agent_env,
+        ),
+        help="Sampling temperature of the local model server (the --temp flag in "
+        "docker-compose_llama_agentic.yml). Recorded as model_temperature on "
+        "benchmark_run_summary.csv / eval_run_summary.csv. Default: "
+        "$BENCHMARK_MODEL_TEMPERATURE.",
     )
     p.add_argument(
         "--gradio-url",
@@ -2884,6 +3027,29 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         os.environ["AGENT_EVAL_OCR_IOU_THRESHOLD"] = str(ocr_iou)
         _flag_set("AGENT_EVAL_OCR_IOU_THRESHOLD")
+    # Record the local (llama.cpp) model's quant file and sampling temperature on
+    # the benchmark/eval CSVs.
+    model_quant = _resolve_model_quant(
+        args.model_quant, args.model, getattr(args, "chosen_ocr_model", None)
+    )
+    model_temperature = (args.model_temperature or "").strip()
+    if not model_quant or not model_temperature:
+        # Fall back to the running llama.cpp container's actual command
+        # (docker inspect), which carries the -hf repo:quant / --hf-file and
+        # --temp flags from docker-compose_llama_agentic.yml.
+        detected = _detect_running_llama_server(
+            prefer_repo=(args.model or getattr(args, "chosen_ocr_model", None) or "")
+        )
+        if not model_quant:
+            model_quant = detected.get("quant") or ""
+        if not model_temperature:
+            model_temperature = detected.get("temp") or ""
+    if model_quant:
+        os.environ["BENCHMARK_MODEL_QUANT"] = model_quant
+        _flag_set("BENCHMARK_MODEL_QUANT")
+    if model_temperature:
+        os.environ["BENCHMARK_MODEL_TEMPERATURE"] = model_temperature
+        _flag_set("BENCHMARK_MODEL_TEMPERATURE")
 
     try:
         explicit_flags = getattr(args, "_explicit_flags", None) or set()

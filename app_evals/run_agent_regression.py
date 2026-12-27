@@ -176,6 +176,27 @@ def _env_float(name: str) -> float | None:
         return None
 
 
+def effective_hybrid_ocr_env() -> tuple[bool, str]:
+    """Effective (HYBRID_TEXTRACT_BEDROCK_VLM, HYBRID_OCR_CONFIDENCE_THRESHOLD).
+
+    Prefers the parsed values from ``tools.config`` (which loads the app config
+    env file and writes defaults into ``os.environ``); falls back to raw
+    ``os.environ`` so standalone eval CLI runs still resolve the values.
+    """
+    try:
+        from tools.config import (
+            HYBRID_OCR_CONFIDENCE_THRESHOLD,
+            HYBRID_TEXTRACT_BEDROCK_VLM,
+        )
+
+        return bool(HYBRID_TEXTRACT_BEDROCK_VLM), str(HYBRID_OCR_CONFIDENCE_THRESHOLD)
+    except Exception:
+        return (
+            _env_truthy("HYBRID_TEXTRACT_BEDROCK_VLM"),
+            (os.environ.get("HYBRID_OCR_CONFIDENCE_THRESHOLD") or "").strip(),
+        )
+
+
 _DETERMINISTIC_ONLY_ENTITIES = {"custom", "custom_fuzzy"}
 
 
@@ -439,6 +460,22 @@ def run_agent_turn(
             write_runtime_config()
         except ImportError:
             pass
+        # Match the Gradio app prompt path (_build_pi_prompt_message): without the
+        # workspace boundary prefix the benchmark/regression agent gets no absolute
+        # skills path and no stay-inside-the-workspace rule, so small models hunt
+        # the filesystem for skills (a `find /` on a Windows host crawls OneDrive
+        # for hours and blocks the whole turn).
+        try:
+            from pi_workspace_skills import workspace_boundary_prefix
+            from session_workspace import workspace_context_prefix
+
+            prompt = (
+                workspace_boundary_prefix(session_hash)
+                + workspace_context_prefix(session_hash)
+                + prompt
+            )
+        except ImportError:
+            pass
     from agent_runtime import AgentRuntimeError, create_agent_runtime
 
     started = time.monotonic()
@@ -657,6 +694,20 @@ def write_run_artifacts(
     manifest_src = gold_case_dir / "manifest.json"
     if manifest_src.is_file():
         shutil.copy2(manifest_src, run_dir / "manifest.json")
+        # Stamp the effective hybrid Textract/VLM env so eval CSV rows can
+        # attribute boosted Textract scores to hybrid mode per run (the ambient
+        # env at CSV rebuild time is not reliable for historical runs).
+        hybrid_vlm_flag, hybrid_threshold = effective_hybrid_ocr_env()
+        try:
+            manifest_dst = run_dir / "manifest.json"
+            data = json.loads(manifest_dst.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data["run_hybrid_textract_bedrock_vlm"] = hybrid_vlm_flag
+                if hybrid_threshold:
+                    data["run_hybrid_ocr_confidence_threshold"] = hybrid_threshold
+                manifest_dst.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except (OSError, json.JSONDecodeError):
+            pass
         if not gates_only:
             # The copied manifest describes how the GOLD was produced; stamp the
             # run's own OCR method so ocr_method_mismatch can actually fire.
@@ -881,6 +932,42 @@ def run_deterministic_gates(
     summary.ocr_gold = ocr_report.to_dict()
     (run_dir / "ocr_gold.json").write_text(
         json.dumps(summary.ocr_gold, indent=2, default=str), encoding="utf-8"
+    )
+    # Fixed position-aware variant (word bbox IoU >= 0.75) so summary CSVs can
+    # carry text-only and IoU-0.75 OCR scores side by side.
+    OCR_IOU75_THRESHOLD = 0.75
+    if ocr_self_scored:
+        ocr_iou75_report = OcrCompareReport(
+            skipped=True,
+            skip_reason="run OCR words CSV identical to gold (self-score)",
+        )
+    else:
+        ocr_iou75_report = compare_ocr_gold_for_run(
+            gold_case_dir=gold_case_dir,
+            run_dir=run_dir,
+            bbox_iou_threshold=OCR_IOU75_THRESHOLD,
+        )
+    (run_dir / "ocr_gold_iou75.json").write_text(
+        json.dumps(ocr_iou75_report.to_dict(), indent=2, default=str), encoding="utf-8"
+    )
+    # Fixed coverage variant (observed box covers >= 90% of the gold word box):
+    # the redaction-relevant "is the word covered?" score, which tolerates
+    # padded boxes that IoU penalises.
+    GOLD_COV90_THRESHOLD = 0.9
+    if ocr_self_scored:
+        ocr_cov90_report = OcrCompareReport(
+            skipped=True,
+            skip_reason="run OCR words CSV identical to gold (self-score)",
+        )
+    else:
+        ocr_cov90_report = compare_ocr_gold_for_run(
+            gold_case_dir=gold_case_dir,
+            run_dir=run_dir,
+            bbox_iou_threshold=0,
+            gold_coverage_threshold=GOLD_COV90_THRESHOLD,
+        )
+    (run_dir / "ocr_gold_cov90.json").write_text(
+        json.dumps(ocr_cov90_report.to_dict(), indent=2, default=str), encoding="utf-8"
     )
     if not ocr_report.skipped:
         min_ocr = _env_float("AGENT_EVAL_MIN_OCR_F1")

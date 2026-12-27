@@ -773,7 +773,10 @@ def _ensure_workspace_output_dir(
             rel = _default_dest_for_pdf(pdf_rel or candidate.name)
         candidate = _resolve_workspace_path(session_hash, rel)
 
-    candidate.mkdir(parents=True, exist_ok=True)
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ValueError(f"Cannot create output directory {rel!r}: {exc}") from exc
     return candidate
 
 
@@ -1438,8 +1441,47 @@ def _parse_review_apply_tool_input(
     return pdf_rel, review_rel, dest_rel
 
 
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+_WINDOWS_INVALID_CHARS = frozenset('<>:"|?*')
+
+
+def _validate_path_segments(rel: str) -> None:
+    """Reject path segments Windows cannot create.
+
+    A colon (or other invalid character) in the final segment makes
+    ``Path.mkdir`` raise WinError 267 on Windows hosts, which previously
+    escaped the tools uncaught and crashed the whole agent turn. The session
+    workspace is also bind-mounted into Linux containers, so rejecting these
+    names on every platform keeps both sides consistent. Raises ValueError,
+    which every tool converts into a recoverable error payload.
+    """
+    for segment in rel.replace("\\", "/").split("/"):
+        if not segment or segment in (".", ".."):
+            continue
+        if any(ch in _WINDOWS_INVALID_CHARS or ord(ch) < 32 for ch in segment):
+            raise ValueError(
+                f"Path segment {segment!r} contains characters Windows cannot "
+                'create (< > : " | ? *). Use letters, numbers, spaces, dashes '
+                "or underscores instead."
+            )
+        if segment != segment.rstrip(" ."):
+            raise ValueError(
+                f"Path segment {segment!r} ends with a dot or space, which "
+                "Windows cannot create."
+            )
+        if segment.split(".")[0].upper() in _WINDOWS_RESERVED_NAMES:
+            raise ValueError(
+                f"Path segment {segment!r} is a reserved Windows device name."
+            )
+
+
 def _resolve_workspace_path(session_hash: str | None, relative_path: Any) -> Path:
     rel = _coerce_relative_path(relative_path)
+    _validate_path_segments(rel)
     root = _session_root(session_hash).resolve()
     candidate = (root / rel).resolve()
     if not str(candidate).startswith(str(root)):
@@ -1847,7 +1889,18 @@ def write_workspace_text(
                 },
                 indent=2,
             )
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return _tool_error_payload(
+            session_hash,
+            "write_workspace_text",
+            f"Cannot create directory for {rel!r}: {exc}",
+            fix_example={
+                "relative_path": "fix_review.py",
+                "content": "import csv\nprint('ok')\n",
+            },
+        )
     unchanged = False
     if path.is_file():
         try:

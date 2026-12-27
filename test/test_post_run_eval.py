@@ -16,10 +16,11 @@ if str(_REPO / "agent-redact" / "shared") not in sys.path:
     sys.path.insert(0, str(_REPO / "agent-redact" / "shared"))
 
 from post_run_eval import (
+    _merge_run_manifest_stack,
     score_post_run_metrics,
     write_session_post_run_eval,
 )  # noqa: E402
-from run_agent_regression import run_regression  # noqa: E402
+from run_agent_regression import effective_hybrid_ocr_env, run_regression  # noqa: E402
 
 _GOLD = _EVAL / "gold" / "example_smoke"
 
@@ -255,3 +256,69 @@ def test_write_session_post_run_eval_text_output_is_complete(monkeypatch, tmp_pa
     assert path is not None and path.is_file()
     summary = json.loads(path.read_text(encoding="utf-8"))
     assert summary["workflow_incomplete"] is False
+
+
+def test_merge_run_manifest_stack_stamps_hybrid_ocr_env(tmp_path):
+    run_dir = tmp_path / "run_x"
+    run_dir.mkdir()
+    _merge_run_manifest_stack(
+        run_dir,
+        ocr_method="AWS Textract",
+        hybrid_textract_bedrock_vlm=True,
+        hybrid_ocr_confidence_threshold="95",
+    )
+    data = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert data["run_ocr_method"] == "AWS Textract"
+    assert data["run_hybrid_textract_bedrock_vlm"] is True
+    assert data["run_hybrid_ocr_confidence_threshold"] == "95"
+
+
+def test_write_session_post_run_eval_stamps_hybrid_flag_in_meta(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+    monkeypatch.setenv("HYBRID_TEXTRACT_BEDROCK_VLM", "True")
+    monkeypatch.setenv("HYBRID_OCR_CONFIDENCE_THRESHOLD", "95")
+    # tools.config caches module-level constants at first import, and
+    # effective_hybrid_ocr_env prefers those cached values over raw
+    # os.environ. Drop the cached modules so the monkeypatched env is what
+    # gets read (same pattern as test_effective_hybrid_ocr_env_env_fallback).
+    # Without this the test only passes when the developer's local
+    # config/app_config.env already sets the flag True; on CI (no config
+    # file) the cached default False wins and the test fails.
+    monkeypatch.delitem(sys.modules, "tools.config", raising=False)
+    monkeypatch.delitem(sys.modules, "tools", raising=False)
+    # Skip the LLM-judge metrics; only the meta/manifest stamping is under test.
+    import post_run_eval as _pre
+
+    monkeypatch.setattr(_pre, "score_post_run_metrics", lambda **kwargs: [])
+    path = write_session_post_run_eval(
+        session_hash="hybridenv",
+        tool_events=[],
+        task_instructions="redact",
+        assistant_output="done",
+        workspace_root=tmp_path,
+        gold_case_dir=None,
+        force=True,
+    )
+    assert path is not None
+    run_dir = path.parent
+    meta = json.loads((run_dir / "gradio_run_meta.json").read_text(encoding="utf-8"))
+    assert "hybrid_textract_bedrock_vlm" in meta
+    assert "hybrid_ocr_confidence_threshold" in meta
+    assert meta["hybrid_textract_bedrock_vlm"] is True
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["run_hybrid_textract_bedrock_vlm"] is True
+
+
+def test_effective_hybrid_ocr_env_env_fallback(monkeypatch):
+    # tools.config caches module-level constants at first import; drop the
+    # cached module so the monkeypatched env is what gets read.
+    monkeypatch.delitem(sys.modules, "tools.config", raising=False)
+    monkeypatch.delitem(sys.modules, "tools", raising=False)
+    monkeypatch.setenv("HYBRID_TEXTRACT_BEDROCK_VLM", "false")
+    monkeypatch.setenv("HYBRID_OCR_CONFIDENCE_THRESHOLD", "90")
+    flag, threshold = effective_hybrid_ocr_env()
+    assert flag is False
+    assert threshold == "90"
