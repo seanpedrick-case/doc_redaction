@@ -784,6 +784,35 @@ EFFICIENT_OCR_MIN_EMBEDDED_IMAGE_PX = max(
     0,
     int(get_or_create_env_var("EFFICIENT_OCR_MIN_EMBEDDED_IMAGE_PX", "10")),
 )
+# When True, pages processed via simple text extraction (SELECTABLE_TEXT_EXTRACT_OPTION,
+# no OCR) are scanned for embedded images. Pages with images meeting the thresholds below
+# are listed in a *_pages_with_images.csv output (and flagged in the run message) so text
+# inside images, which text extraction does not read, can be reviewed by a human or agent.
+# Only applies when simple text extraction is the OCR method; OCR-method runs (including
+# EFFICIENT_OCR) never produce this list.
+TEXT_EXTRACTION_IMAGE_REVIEW_ENABLED = convert_string_to_boolean(
+    get_or_create_env_var("TEXT_EXTRACTION_IMAGE_REVIEW_ENABLED", "True")
+)
+# Minimum fraction of page area (MediaBox) that a single embedded image placement must cover
+# to be listed. Defaults to the EFFICIENT_OCR image-routing threshold, so listed pages are
+# ones EFFICIENT_OCR would have routed to OCR. Set to 0 to disable the scan.
+TEXT_EXTRACTION_IMAGE_MIN_COVERAGE_FRACTION = float(
+    get_or_create_env_var(
+        "TEXT_EXTRACTION_IMAGE_MIN_COVERAGE_FRACTION",
+        str(EFFICIENT_OCR_MIN_IMAGE_COVERAGE_FRACTION),
+    )
+)
+# Minimum width and height (PDF points; ~pixels at 72 dpi) for an embedded image placement
+# to be listed. Set to 0 to disable (area fraction only).
+TEXT_EXTRACTION_IMAGE_MIN_EMBEDDED_IMAGE_PX = max(
+    0,
+    int(
+        get_or_create_env_var(
+            "TEXT_EXTRACTION_IMAGE_MIN_EMBEDDED_IMAGE_PX",
+            str(EFFICIENT_OCR_MIN_EMBEDDED_IMAGE_PX),
+        )
+    ),
+)
 # Default max workers for parallel processing app-wide. Overridable by specific env vars below.
 MAX_WORKERS = max(
     1,

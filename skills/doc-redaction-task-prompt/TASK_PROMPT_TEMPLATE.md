@@ -121,6 +121,7 @@ Fill this in the summary markdown — **do not deliver without it** when `pass_s
 | Page has **`uncovered_terms`** for must-redact regex after Pass 1 fixes | Targeted Pass 2 on that page |
 | Page has **`text_layer_leaks`** or **`pixel_failures`** | Targeted Pass 2 on that page. If **`leak_likely_causes`** is `coord_mismatch_or_image_text` and **`pixel_failures` is empty**, prefer Pass 2 visual check over repeated full-span CSV boxes. |
 | Handwriting, stamps, signatures, or ink **absent from word OCR** and suspected to contain policy PII | Targeted Pass 2 on that page after noting why in the summary |
+| Initial `/doc_redact` outputs include **`*_pages_with_images.csv`** (pages with embedded images not read by OCR) | Targeted Pass 2 visual check on the listed pages — text inside images may contain PII that OCR never saw |
 | Pass 1 review CSV / coverage report shows **`CUSTOM_VLM_FACES`** or **`CUSTOM_VLM_SIGNATURE`** rows on a page | **Mandatory:** targeted Pass 2 on that page — VLM-detected face/signature boxes are often slightly misplaced and verify_coverage may still count the page as pass. Never finish with these rows unchecked |
 
 **Do not run Pass 2 for:**

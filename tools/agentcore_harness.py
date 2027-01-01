@@ -562,10 +562,37 @@ class HarnessSession:
                 payload["ocr_words_csv_path"] = rel
             elif "_ocr_output_" in name and name.endswith(".csv"):
                 payload["ocr_lines_csv_path"] = rel
+            elif "_pages_with_images" in name and name.endswith(".csv"):
+                payload["pages_with_images_csv_path"] = rel
+        if "pages_with_images_csv_path" in payload:
+            # Pages whose embedded images were not read by OCR (text extraction only);
+            # suggested for extra Pass 1 attention and Pass 2 visual checks.
+            try:
+                with open(
+                    self.resolve(payload["pages_with_images_csv_path"]),
+                    newline="",
+                    encoding="utf-8-sig",
+                ) as f:
+                    payload["pages_with_images"] = sorted(
+                        {
+                            int(row["page"])
+                            for row in csv.DictReader(f)
+                            if str(row.get("page") or "").strip().isdigit()
+                        }
+                    )
+            except Exception:
+                payload["pages_with_images"] = []
         payload["note"] = (
             "The *_redacted.pdf from doc_redact is a draft. Review the CSV, verify, then "
             "review_apply once to produce the deliverable."
         )
+        if payload.get("pages_with_images"):
+            payload["note"] += (
+                " Pages listed in pages_with_images contain embedded images that were not"
+                " read by OCR (text extraction only), so text inside images may have been"
+                " missed: give them extra Pass 1 attention and treat them as suggested"
+                " Pass 2 visual-check pages."
+            )
         return payload
 
     def read_session_text(self, args: dict[str, Any]) -> dict[str, Any]:

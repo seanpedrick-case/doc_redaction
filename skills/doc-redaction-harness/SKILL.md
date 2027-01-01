@@ -32,7 +32,7 @@ does not.
 | Tool | Use |
 |---|---|
 | `list_session_files` | Discover inputs and outputs (relative paths). |
-| `doc_redact` | First-pass redaction of the source document. App defaults (OCR, PII method, entities, allow/deny lists, page range) apply; pass only overrides the instructions require. Writes to `output_redact/`. |
+| `doc_redact` | First-pass redaction of the source document. App defaults (OCR, PII method, entities, allow/deny lists, page range) apply; pass only overrides the instructions require. Writes to `output_redact/`. When pages were processed by text extraction only and contain embedded images, the result also includes `pages_with_images` (page numbers) and `pages_with_images_csv_path` — image text on those pages was not read by OCR. |
 | `read_session_text` | Read CSV / text in chunks (`offset`, `max_chars`); follow `next_offset` until it is `null`. |
 | `write_session_text` | Write a CSV / text file. Review CSVs are validated (bbox floats in `[0, 1]`, colour `"(R, G, B)"`); invalid content is rejected with the reason. Cannot overwrite the source document. |
 | `verify_redaction_coverage` | Pass 1 gate: `must_redact` / `must_not_redact` regex lists; optional `redacted_pdf_path` after apply; optional `auto_prune_suspicious`. |
@@ -47,7 +47,10 @@ does not.
 1. **Discover**: `list_session_files`. The source document is named in the task prompt.
 2. **First pass**: call `doc_redact` once. Extend `deny_list` / `redact_entities` only when the user
    requirements clearly call for it (for example, named people to always redact). The result lists
-   `review_csv_path`, `ocr_words_csv_path` and `ocr_lines_csv_path`.
+   `review_csv_path`, `ocr_words_csv_path` and `ocr_lines_csv_path`. If the result includes
+   `pages_with_images`, those pages contain embedded images whose text was not read by OCR
+   (text extraction only): give them extra attention during Pass 1 review and treat them as
+   suggested Pass 2 visual-check pages before finishing.
 3. **Pass 1 review**: choose one of the modes below. Never apply per page.
 4. **QA gate**: `verify_redaction_coverage` on the edited review CSV with the policy regexes
    derived from the user requirements (`must_redact`) and things that must stay visible
