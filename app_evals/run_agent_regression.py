@@ -969,6 +969,27 @@ def run_deterministic_gates(
     (run_dir / "ocr_gold_cov90.json").write_text(
         json.dumps(ocr_cov90_report.to_dict(), indent=2, default=str), encoding="utf-8"
     )
+    # Fixed ink-coverage variant (observed box covers >= 90% of the actual ink
+    # pixels inside the gold word box): unlike gold-box coverage this ignores
+    # whitespace inside the gold box, so tight VLM boxes around the glyphs are
+    # not penalised, while boxes that clip ink still fail. Skipped gracefully
+    # when the source document cannot be resolved or rendered.
+    GOLD_INK90_THRESHOLD = _env_float("AGENT_EVAL_OCR_INK_COVERAGE_THRESHOLD") or 0.9
+    if ocr_self_scored:
+        ocr_ink90_report = OcrCompareReport(
+            skipped=True,
+            skip_reason="run OCR words CSV identical to gold (self-score)",
+        )
+    else:
+        ocr_ink90_report = compare_ocr_gold_for_run(
+            gold_case_dir=gold_case_dir,
+            run_dir=run_dir,
+            bbox_iou_threshold=0,
+            ink_coverage_threshold=GOLD_INK90_THRESHOLD,
+        )
+    (run_dir / "ocr_gold_ink90.json").write_text(
+        json.dumps(ocr_ink90_report.to_dict(), indent=2, default=str), encoding="utf-8"
+    )
     if not ocr_report.skipped:
         min_ocr = _env_float("AGENT_EVAL_MIN_OCR_F1")
         if min_ocr is not None and ocr_report.f1 < min_ocr:

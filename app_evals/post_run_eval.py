@@ -149,6 +149,7 @@ def write_session_post_run_eval(
     pii_llm_model: str = "",
     orchestrator: str = "",
     model_name: str = "",
+    harness_arn: str = "",
     encourage_vlm_faces: bool = False,
     encourage_vlm_signatures: bool = False,
     workspace_root: Path | str | None = None,
@@ -218,6 +219,9 @@ def write_session_post_run_eval(
     stack_ocr = (ocr_method or "").strip()
     stack_pii = (pii_method or "").strip()
     stack_model = (model_name or "").strip()
+    stack_harness_arn = (
+        harness_arn or os.environ.get("AGENTCORE_HARNESS_ARN") or ""
+    ).strip()
     stack_pii_llm = (pii_llm_model or "").strip()
     if not stack_pii_llm and stack_pii:
         try:
@@ -237,6 +241,7 @@ def write_session_post_run_eval(
         "eval_turn_kind": (eval_turn_kind or "initial_task").strip() or "initial_task",
         "orchestrator": stack_orchestrator or None,
         "model_name": stack_model or None,
+        "agentcore_harness_arn": stack_harness_arn or None,
         "ocr_method": stack_ocr or None,
         "pii_method": stack_pii or None,
         "pii_llm_model": stack_pii_llm or None,
@@ -303,6 +308,7 @@ def write_session_post_run_eval(
         "eval_turn_kind": (eval_turn_kind or "initial_task").strip() or "initial_task",
         "orchestrator": stack_orchestrator or None,
         "model_name": stack_model or None,
+        "agentcore_harness_arn": stack_harness_arn or None,
         "ocr_method": stack_ocr or None,
         "pii_method": stack_pii or None,
         "pii_llm_model": stack_pii_llm or None,

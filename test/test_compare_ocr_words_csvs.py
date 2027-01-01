@@ -15,9 +15,11 @@ from compare_ocr_words_csvs import (  # noqa: E402
     WordRow,
     compare_ocr_gold_for_run,
     compare_ocr_words_csvs,
+    load_page_images,
     ocr_method_mismatch,
     word_bbox_gold_coverage,
     word_bbox_iou,
+    word_ink_coverage,
 )
 
 
@@ -155,3 +157,188 @@ def test_compare_ocr_words_cov90_rejects_half_covered_word(tmp_path: Path) -> No
     assert cov90.matched == 0
     text_only = compare_ocr_words_csvs(gold, obs, bbox_iou_threshold=0)
     assert text_only.matched == 1
+
+
+def _ink_image(width: int = 128, height: int = 128):
+    """White 128x128 canvas with a black ink block at pixels x/y 16..31.
+
+    All normalized coords used below are dyadic rationals (multiples of
+    1/128) so pixel mapping is exact in floating point.
+    """
+    import numpy as np
+
+    arr = np.full((height, width), 255, dtype=np.uint8)
+    arr[16:32, 16:32] = 0
+    return arr
+
+
+def test_word_ink_coverage_tight_box_around_ink_scores_one() -> None:
+    img = _ink_image()
+    # Gold box is much larger than the ink (whitespace padding included).
+    gold = _word("Alpha", 0.0625, 0.0625, 0.375, 0.375)
+    # Observed box hugs the glyphs exactly (pixels 16..31 == 0.125..0.25).
+    tight = _word("Alpha", 0.125, 0.125, 0.25, 0.25)
+    assert word_ink_coverage(gold, tight, img) == 1.0
+    # ...while gold-box coverage is low because the gold box is mostly blank.
+    assert word_bbox_gold_coverage(gold, tight) < 0.9
+
+
+def test_word_ink_coverage_clipped_box_scores_partial() -> None:
+    img = _ink_image()
+    gold = _word("Alpha", 0.0625, 0.0625, 0.375, 0.375)
+    # Covers only the left half of the ink block (pixels x 16..23).
+    clipped = _word("Alpha", 0.125, 0.125, 0.1875, 0.25)
+    assert word_ink_coverage(gold, clipped, img) == 0.5
+
+
+def test_word_ink_coverage_no_ink_in_gold_box_scores_one() -> None:
+    img = _ink_image()
+    blank = _word("Alpha", 0.5, 0.5, 0.625, 0.625)
+    assert word_ink_coverage(blank, blank, img) == 1.0
+
+
+def test_word_ink_coverage_missing_image_scores_zero() -> None:
+    gold = _word("Alpha", 0.0625, 0.0625, 0.375, 0.375)
+    assert word_ink_coverage(gold, gold, None) == 0.0
+
+
+def test_compare_ocr_words_ink90_accepts_tight_box_cov90_rejects(
+    tmp_path: Path,
+) -> None:
+    gold = tmp_path / "gold.csv"
+    obs = tmp_path / "obs.csv"
+    _write_ocr_csv(gold, [(1, "Alpha", 0.0625, 0.0625, 0.375, 0.375)])
+    _write_ocr_csv(obs, [(1, "Alpha", 0.125, 0.125, 0.25, 0.25)])
+    img = _ink_image()
+    ink90 = compare_ocr_words_csvs(
+        gold,
+        obs,
+        bbox_iou_threshold=0,
+        page_images={1: img},
+        ink_coverage_threshold=0.9,
+    )
+    assert ink90.matched == 1
+    assert ink90.f1 == 1.0
+    assert ink90.mean_matched_ink_coverage == 1.0
+    assert ink90.ink_coverage_threshold == 0.9
+    # The same pair fails the gold-box coverage gate.
+    cov90 = compare_ocr_words_csvs(
+        gold, obs, bbox_iou_threshold=0, gold_coverage_threshold=0.9
+    )
+    assert cov90.matched == 0
+
+
+def test_compare_ocr_words_ink90_rejects_clipped_box(tmp_path: Path) -> None:
+    gold = tmp_path / "gold.csv"
+    obs = tmp_path / "obs.csv"
+    _write_ocr_csv(gold, [(1, "Alpha", 0.0625, 0.0625, 0.375, 0.375)])
+    _write_ocr_csv(obs, [(1, "Alpha", 0.125, 0.125, 0.1875, 0.25)])
+    ink90 = compare_ocr_words_csvs(
+        gold,
+        obs,
+        bbox_iou_threshold=0,
+        page_images={1: _ink_image()},
+        ink_coverage_threshold=0.9,
+    )
+    assert ink90.matched == 0
+    assert ink90.f1 == 0.0
+
+
+def test_compare_ocr_words_ink_gate_requires_page_images(tmp_path: Path) -> None:
+    gold = tmp_path / "gold.csv"
+    obs = tmp_path / "obs.csv"
+    _write_ocr_csv(gold, [(1, "Alpha", 0.0625, 0.0625, 0.375, 0.375)])
+    _write_ocr_csv(obs, [(1, "Alpha", 0.125, 0.125, 0.25, 0.25)])
+    report = compare_ocr_words_csvs(
+        gold, obs, bbox_iou_threshold=0, ink_coverage_threshold=0.9
+    )
+    assert report.skipped is True
+    assert "page images" in report.skip_reason
+
+
+def test_compare_ocr_words_ink_gate_missing_page_image_not_matched(
+    tmp_path: Path,
+) -> None:
+    gold = tmp_path / "gold.csv"
+    obs = tmp_path / "obs.csv"
+    _write_ocr_csv(gold, [(1, "Alpha", 0.0625, 0.0625, 0.375, 0.375)])
+    _write_ocr_csv(obs, [(1, "Alpha", 0.125, 0.125, 0.25, 0.25)])
+    # Image only for page 2; the words are on page 1.
+    report = compare_ocr_words_csvs(
+        gold,
+        obs,
+        bbox_iou_threshold=0,
+        page_images={2: _ink_image()},
+        ink_coverage_threshold=0.9,
+    )
+    assert report.matched == 0
+    assert any("no page image" in n for n in report.notes)
+
+
+def test_load_page_images_png(tmp_path: Path) -> None:
+    import numpy as np
+    from PIL import Image
+
+    png = tmp_path / "page.png"
+    Image.fromarray(_ink_image()).save(png)
+    images = load_page_images(png)
+    assert set(images) == {1}
+    arr = np.asarray(images[1])
+    assert arr.shape == (128, 128)
+    assert int(arr[16, 16]) == 0
+    assert int(arr[0, 0]) == 255
+
+
+def test_compare_ocr_gold_for_run_ink90_skips_without_source_doc(
+    tmp_path: Path,
+) -> None:
+    fixture = tmp_path / "fixture"
+    run = tmp_path / "run"
+    fixture.mkdir()
+    run.mkdir()
+    _write_ocr_csv(
+        fixture / "ocr_results_with_words.csv",
+        [(1, "Alpha", 0.0625, 0.0625, 0.375, 0.375)],
+    )
+    _write_ocr_csv(
+        run / "ocr_results_with_words.csv", [(1, "Alpha", 0.125, 0.125, 0.25, 0.25)]
+    )
+    report = compare_ocr_gold_for_run(
+        gold_case_dir=fixture,
+        run_dir=run,
+        bbox_iou_threshold=0,
+        ink_coverage_threshold=0.9,
+    )
+    assert report.skipped is True
+    assert "no source document" in report.skip_reason
+
+
+def test_compare_ocr_gold_for_run_ink90_end_to_end(tmp_path: Path) -> None:
+    from PIL import Image
+
+    fixture = tmp_path / "fixture"
+    run = tmp_path / "run"
+    fixture.mkdir()
+    run.mkdir()
+    # Source document inside the gold case dir, referenced by the manifest.
+    Image.fromarray(_ink_image()).save(fixture / "source.png")
+    (fixture / "manifest.json").write_text(
+        json.dumps({"input_pdf": "source.png"}), encoding="utf-8"
+    )
+    _write_ocr_csv(
+        fixture / "ocr_results_with_words.csv",
+        [(1, "Alpha", 0.0625, 0.0625, 0.375, 0.375)],
+    )
+    _write_ocr_csv(
+        run / "ocr_results_with_words.csv", [(1, "Alpha", 0.125, 0.125, 0.25, 0.25)]
+    )
+    report = compare_ocr_gold_for_run(
+        gold_case_dir=fixture,
+        run_dir=run,
+        bbox_iou_threshold=0,
+        ink_coverage_threshold=0.9,
+    )
+    assert report.skipped is False
+    assert report.matched == 1
+    assert report.f1 == 1.0
+    assert report.mean_matched_ink_coverage == 1.0

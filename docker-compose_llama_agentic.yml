@@ -640,9 +640,11 @@ services:
       # - --split-mode
       # - "layer"
       - -ub
-      - "384" # Greater than this will lead to CUDA OOM errors even on 24GB with multi GPU
+      - "256" # Greater than this will lead to CUDA OOM errors even on 24GB with multi GPU
       - --fit
       - "off"
+      - "--n-gpu-layers-draft"
+      - "99"
       - --jinja
       - --reasoning
       - "on"

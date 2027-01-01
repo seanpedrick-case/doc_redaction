@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import sys
+import time
 from pathlib import Path
 
 from bootstrap_pi_config import pi_repo_root_path
@@ -86,6 +88,34 @@ def _copy_to_workspace(src: Path, dest: Path) -> None:
     shutil.copyfile(src, dest)
 
 
+_COPY_RETRY_DELAY_S = 0.5
+
+
+def _copy_file_resilient(src: Path, dest: Path) -> None:
+    """Copy one file, tolerating transient bind-mount errors.
+
+    Windows/OneDrive bind mounts can raise ENOENT on ``open()`` even immediately
+    after the parent ``mkdir`` succeeded. This sync runs at app import time, so a
+    single flaky file must not abort it: retry once, then skip with a warning.
+    """
+    for attempt in (1, 2):
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                _make_writable(dest)
+            _copy_to_workspace(src, dest)
+            return
+        except OSError as exc:
+            if attempt == 2:
+                print(
+                    f"[pi_workspace_skills] warning: skipping {src.name!r} ({exc})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return
+            time.sleep(_COPY_RETRY_DELAY_S)
+
+
 def _copy_tree_item_filtered(src: Path, dest: Path, *, src_root: Path) -> None:
     rel = src.relative_to(src_root)
     if _should_skip_skill_relpath(rel):
@@ -97,10 +127,7 @@ def _copy_tree_item_filtered(src: Path, dest: Path, *, src_root: Path) -> None:
             size = None
         if size is not None and size > _SKILLS_MAX_FILE_BYTES:
             return
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists():
-            _make_writable(dest)
-        _copy_to_workspace(src, dest)
+        _copy_file_resilient(src, dest)
         return
     if dest.exists():
         for child in sorted(src.iterdir()):
@@ -216,7 +243,16 @@ def sync_repo_skills_to_workspace(*, force: bool = False) -> Path:
                 size = None
             if _should_skip_skill_relpath(rel, size_bytes=size):
                 continue
-            _copy_tree_item_filtered(item, dest / item.name, src_root=src)
+            try:
+                _copy_tree_item_filtered(item, dest / item.name, src_root=src)
+            except OSError as exc:
+                # Directory-level failures (mkdir/iterdir) on flaky bind mounts:
+                # skip this item rather than aborting the whole startup sync.
+                print(
+                    f"[pi_workspace_skills] warning: skipping {item.name!r} ({exc})",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
     write_workspace_pi_settings()
     os.environ["AGENT_WORKSPACE_SKILLS_DIR"] = str(dest.resolve())
@@ -239,7 +275,7 @@ def sync_workspace_helpers() -> Path:
         if not src.is_file():
             continue
         if not dest.is_file() or src.stat().st_mtime > dest.stat().st_mtime:
-            _copy_to_workspace(src, dest)
+            _copy_file_resilient(src, dest)
     return helpers.resolve()
 
 

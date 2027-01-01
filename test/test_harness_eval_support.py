@@ -14,12 +14,42 @@ from tools.harness_eval_support import (
     harness_post_run_eval_enabled,
     maybe_setup_harness_arize_tracing,
     normalize_harness_tool_name,
+    resolve_harness_arn,
+    resolve_harness_model_name,
 )
 
 
 def test_normalize_harness_tool_name() -> None:
     assert normalize_harness_tool_name("verify_redaction_coverage") == "verify_coverage"
     assert normalize_harness_tool_name("doc_redact") == "doc_redact"
+
+
+def test_resolve_harness_model_name_and_arn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "tools.config.AGENTCORE_HARNESS_MODEL_ID",
+        "anthropic.claude-haiku-5-5",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "tools.config.AGENTCORE_HARNESS_ARN",
+        "arn:aws:bedrock-agentcore:eu-west-2:123:harness/h",
+        raising=False,
+    )
+    assert resolve_harness_model_name() == "anthropic.claude-haiku-5-5"
+    assert resolve_harness_arn() == "arn:aws:bedrock-agentcore:eu-west-2:123:harness/h"
+
+
+def test_resolve_harness_model_name_unset_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Both sources cleared so the result does not depend on the developer's
+    # local config files (which may set AGENTCORE_HARNESS_MODEL_ID).
+    monkeypatch.setattr("tools.config.AGENTCORE_HARNESS_MODEL_ID", "", raising=False)
+    monkeypatch.setattr("tools.config.AGENTCORE_HARNESS_ARN", "", raising=False)
+    monkeypatch.setenv("AGENTCORE_HARNESS_MODEL_ID", "")
+    monkeypatch.setenv("AGENTCORE_HARNESS_ARN", "")
+    assert resolve_harness_model_name() == ""
+    assert resolve_harness_arn() == ""
 
 
 def test_harness_post_run_eval_enabled_reads_app_eval(
@@ -186,6 +216,132 @@ def test_write_post_run_force_when_app_eval(
     journal = out.parent / "trace_events.jsonl"
     assert journal.is_file()
     assert "turn_start" in journal.read_text(encoding="utf-8")
+
+
+def test_write_post_run_records_model_name_and_arn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict = {}
+
+    def fake_write(**kwargs):
+        captured.update(kwargs)
+        run_dir = tmp_path / "eval" / "run_fake2"
+        run_dir.mkdir(parents=True)
+        summary = run_dir / "eval_summary.json"
+        summary.write_text("{}", encoding="utf-8")
+        return summary
+
+    monkeypatch.setattr(
+        "tools.harness_eval_support.harness_post_run_eval_enabled",
+        lambda: True,
+    )
+    monkeypatch.setattr("tools.config.APP_EVAL_ENABLED", True, raising=False)
+    monkeypatch.setattr(
+        "tools.config.AGENTCORE_HARNESS_MODEL_ID",
+        "anthropic.claude-haiku-5-5",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "tools.config.AGENTCORE_HARNESS_ARN",
+        "arn:aws:bedrock-agentcore:eu-west-2:123:harness/h",
+        raising=False,
+    )
+
+    rec = HarnessEvalRecorder(run_source="benchmark_harness")
+    rec.started = True
+    rec.cumulative_tool_calls = [{"tool": "doc_redact", "args": {}}]
+
+    import tools.harness_eval_support as hes
+
+    monkeypatch.setattr(hes, "_ensure_agent_eval_paths", lambda: None)
+
+    def import_post_run_eval():
+        class _M:
+            write_session_post_run_eval = staticmethod(fake_write)
+
+        return _M
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "post_run_eval",
+        import_post_run_eval(),  # type: ignore[arg-type]
+    )
+
+    ws = tmp_path / "run2"
+    ws.mkdir()
+    out = rec.write_post_run(
+        workspace=ws,
+        document_name="d.pdf",
+        instructions="task",
+        assistant_output="done",
+        workflow_incomplete=False,
+        session_hash="h2",
+    )
+    assert out is not None
+    assert captured.get("model_name") == "anthropic.claude-haiku-5-5"
+    assert (
+        captured.get("harness_arn")
+        == "arn:aws:bedrock-agentcore:eu-west-2:123:harness/h"
+    )
+
+
+def test_write_post_run_model_name_falls_back_when_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict = {}
+
+    def fake_write(**kwargs):
+        captured.update(kwargs)
+        run_dir = tmp_path / "eval" / "run_fake3"
+        run_dir.mkdir(parents=True)
+        summary = run_dir / "eval_summary.json"
+        summary.write_text("{}", encoding="utf-8")
+        return summary
+
+    monkeypatch.setattr(
+        "tools.harness_eval_support.harness_post_run_eval_enabled",
+        lambda: True,
+    )
+    monkeypatch.setattr("tools.config.APP_EVAL_ENABLED", True, raising=False)
+    # Clear both config constant and env so local config files cannot leak in.
+    monkeypatch.setattr("tools.config.AGENTCORE_HARNESS_MODEL_ID", "", raising=False)
+    monkeypatch.setattr("tools.config.AGENTCORE_HARNESS_ARN", "", raising=False)
+    monkeypatch.setenv("AGENTCORE_HARNESS_MODEL_ID", "")
+    monkeypatch.setenv("AGENTCORE_HARNESS_ARN", "")
+
+    rec = HarnessEvalRecorder(run_source="main_app_harness")
+    rec.started = True
+    rec.cumulative_tool_calls = [{"tool": "doc_redact", "args": {}}]
+
+    import tools.harness_eval_support as hes
+
+    monkeypatch.setattr(hes, "_ensure_agent_eval_paths", lambda: None)
+
+    def import_post_run_eval():
+        class _M:
+            write_session_post_run_eval = staticmethod(fake_write)
+
+        return _M
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "post_run_eval",
+        import_post_run_eval(),  # type: ignore[arg-type]
+    )
+
+    ws = tmp_path / "run3"
+    ws.mkdir()
+    out = rec.write_post_run(
+        workspace=ws,
+        document_name="d.pdf",
+        instructions="task",
+        assistant_output="done",
+        workflow_incomplete=False,
+        session_hash="h3",
+    )
+    assert out is not None
+    assert captured.get("model_name") == "agentcore-harness"
+    assert captured.get("harness_arn") == ""
 
 
 def test_harness_spans_noop_without_arize(monkeypatch: pytest.MonkeyPatch) -> None:

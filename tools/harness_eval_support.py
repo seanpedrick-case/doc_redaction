@@ -66,6 +66,34 @@ def harness_post_run_eval_enabled() -> bool:
     return harness_eval_tracing_enabled()
 
 
+def _harness_setting(name: str) -> str:
+    """Read a harness setting, preferring the ``tools.config`` constant."""
+    try:
+        import tools.config as _cfg
+
+        value = getattr(_cfg, name, None)
+        if value:
+            return str(value).strip()
+    except ImportError:
+        pass
+    return (os.environ.get(name) or "").strip()
+
+
+def resolve_harness_model_name() -> str:
+    """Model ID the deployed AgentCore harness runs, or "" when unknown.
+
+    ``InvokeHarness`` requests carry no model field — the model is baked into
+    the harness resource at deploy time — so the app can only record what
+    ``AGENTCORE_HARNESS_MODEL_ID`` declares (same source as the usage log).
+    """
+    return _harness_setting("AGENTCORE_HARNESS_MODEL_ID")
+
+
+def resolve_harness_arn() -> str:
+    """ARN of the AgentCore harness the main app invokes ("" when unset)."""
+    return _harness_setting("AGENTCORE_HARNESS_ARN")
+
+
 def maybe_setup_harness_arize_tracing() -> bool:
     """One-shot Phoenix/AX setup for main-app harness (no LangChain instrumentor)."""
     global _ARIZE_SETUP_DONE
@@ -436,7 +464,8 @@ class HarnessEvalRecorder:
                 ocr_method=self.text_extract_method or self.ocr_method_short,
                 pii_method=self.pii_method,
                 orchestrator="main-app-harness",
-                model_name="agentcore-harness",
+                model_name=resolve_harness_model_name() or "agentcore-harness",
+                harness_arn=resolve_harness_arn(),
                 workspace_root=workspace,
                 gold_case_dir=self.gold_case_dir,
                 force=use_app_eval or bool(bench),
