@@ -79,6 +79,14 @@ In single-column / legacy mode only step 1 is applied; PyMuPDF lines are pre-for
 
 Changing line order affects PII page text, duplicate-page detection, and review CSV line indices on multi-column documents; re-review after upgrading.
 
+### Image-review list for simple text extraction runs
+
+Simple text extraction (PyMuPDF) does not read text inside embedded images. When **simple text extraction is the OCR method** (`SELECTABLE_TEXT_EXTRACT_OPTION`), the app scans the processed pages for embedded images (`_pages_with_embedded_images_not_ocr` in [tools/file_redaction.py](tools/file_redaction.py), same placement logic as the EFFICIENT_OCR image check) and, for pages with images meeting the thresholds, writes a `*_pages_with_images.csv` output (columns: `page`, `embedded_image_count`, `max_image_coverage_fraction`) beside the review CSV, adds it to the output files, and appends a warning to the run message.
+
+- **Only simple text extraction runs produce this list.** OCR-method runs (Local OCR, Textract, VLM, including EFFICIENT_OCR with an OCR fallback) never produce it, so agents only get the Pass 2 suggestion when the initial redaction used simple text extraction.
+- **Tunables** ([tools/config.py](tools/config.py)): `TEXT_EXTRACTION_IMAGE_REVIEW_ENABLED` (default `True`), `TEXT_EXTRACTION_IMAGE_MIN_COVERAGE_FRACTION` (default = `EFFICIENT_OCR_MIN_IMAGE_COVERAGE_FRACTION`, `0.005`; `0` disables the scan), `TEXT_EXTRACTION_IMAGE_MIN_EMBEDDED_IMAGE_PX` (default = `EFFICIENT_OCR_MIN_EMBEDDED_IMAGE_PX`, `10`).
+- **Agentic runs**: the AgentCore harness `doc_redact` result includes `pages_with_images` (page numbers) and `pages_with_images_csv_path` when the list exists, and the Pass 2 trigger tables in [skills/Example prompt partnership.txt](skills/Example%20prompt%20partnership.txt) and [skills/doc-redaction-task-prompt/TASK_PROMPT_TEMPLATE.md](skills/doc-redaction-task-prompt/TASK_PROMPT_TEMPLATE.md) list `*_pages_with_images.csv` as a suggested Pass 2 visual-check trigger.
+
 ## Agentic / programmatic access (two surfaces)
 
 ### 1. FastAPI Agent API (recommended for LLM agents: small JSON bodies)

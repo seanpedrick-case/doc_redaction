@@ -102,6 +102,9 @@ from tools.config import (
     SELECTABLE_TEXT_EXTRACT_OPTION,
     SELECTED_LOCAL_TRANSFORMERS_VLM_MODEL,
     TESSERACT_MAX_WORKERS,
+    TEXT_EXTRACTION_IMAGE_MIN_COVERAGE_FRACTION,
+    TEXT_EXTRACTION_IMAGE_MIN_EMBEDDED_IMAGE_PX,
+    TEXT_EXTRACTION_IMAGE_REVIEW_ENABLED,
     TEXTRACT_TEXT_EXTRACT_OPTION,
     USE_GUI_BOX_COLOURS_FOR_OUTPUTS,
     USE_TRANSFORMERS_VLM_MODEL_AS_LLM,
@@ -369,6 +372,126 @@ def _efficient_ocr_pages_with_significant_embedded_images(
                 page, min_coverage_fraction, min_embedded_image_px
             ):
                 out.add(int(p1))
+        return out
+    finally:
+        if close_doc and doc is not None:
+            doc.close()
+
+
+def _page_embedded_image_stats(
+    page: Page,
+    min_coverage_fraction: float,
+    min_embedded_image_px: int = 0,
+) -> Tuple[int, float]:
+    """
+    Count embedded image placements on the page that meet the size thresholds and return
+    the maximum coverage fraction among them. Mirrors the placement logic of
+    _page_has_significant_embedded_image.
+
+    Returns (qualifying_placement_count, max_coverage_fraction).
+    """
+    count = 0
+    max_coverage = 0.0
+    if min_coverage_fraction <= 0:
+        return count, max_coverage
+    mediabox = page.mediabox
+    page_area = float(abs(mediabox.width) * abs(mediabox.height))
+    if page_area <= 0:
+        return count, max_coverage
+
+    # get_images(full=True) can list the same xref once per resource name while
+    # get_image_rects(xref) returns every placement of that xref, so de-duplicate
+    # placements by (xref, rect) to avoid double counting.
+    seen_placements: set = set()
+    for img_item in page.get_images(full=True):
+        try:
+            rects = page.get_image_rects(img_item)
+        except Exception:
+            try:
+                xref = img_item[0] if img_item else None
+                rects = page.get_image_rects(xref) if xref is not None else []
+            except Exception:
+                continue
+        xref = img_item[0] if img_item else None
+        for r in rects:
+            if isinstance(r, tuple):
+                r = r[0]
+            try:
+                rw = float(abs(r.width))
+                rh = float(abs(r.height))
+                rect_area = rw * rh
+            except Exception:
+                continue
+            placement_key = (
+                xref,
+                round(float(r.x0), 2),
+                round(float(r.y0), 2),
+                round(float(r.x1), 2),
+                round(float(r.y1), 2),
+            )
+            if placement_key in seen_placements:
+                continue
+            seen_placements.add(placement_key)
+            if min_embedded_image_px > 0 and (
+                rw < min_embedded_image_px or rh < min_embedded_image_px
+            ):
+                continue
+            coverage = rect_area / page_area
+            if coverage >= min_coverage_fraction:
+                count += 1
+                if coverage > max_coverage:
+                    max_coverage = coverage
+    return count, max_coverage
+
+
+def _pages_with_embedded_images_not_ocr(
+    file_path: str,
+    pages_1based: List[int],
+    min_coverage_fraction: float,
+    min_embedded_image_px: int = 0,
+    pymupdf_doc: Optional[Document] = None,
+) -> List[dict]:
+    """
+    Per-page stats for pages containing embedded images that meet the thresholds.
+
+    Used when pages were processed via text extraction only (no OCR): text extraction does
+    not read text inside images, so these pages are listed for human/agent review.
+
+    Returns a list of dicts: {"page": int, "embedded_image_count": int,
+    "max_image_coverage_fraction": float}.
+    """
+    if min_coverage_fraction <= 0 or not pages_1based:
+        return []
+
+    doc: Optional[Document] = None
+    close_doc = False
+    if isinstance(pymupdf_doc, Document) and getattr(pymupdf_doc, "page_count", 0) > 0:
+        doc = pymupdf_doc
+    else:
+        try:
+            doc = pymupdf.open(file_path)
+            close_doc = True
+        except Exception:
+            return []
+
+    out: List[dict] = []
+    try:
+        for p1 in pages_1based:
+            p0 = int(p1) - 1
+            if p0 < 0 or p0 >= doc.page_count:
+                continue
+            page = doc.load_page(p0)
+            count, max_coverage = _page_embedded_image_stats(
+                page, min_coverage_fraction, min_embedded_image_px
+            )
+            if count > 0:
+                out.append(
+                    {
+                        "page": int(p1),
+                        "embedded_image_count": count,
+                        "max_image_coverage_fraction": round(max_coverage, 4),
+                    }
+                )
         return out
     finally:
         if close_doc and doc is not None:
@@ -2217,6 +2340,9 @@ def _choose_and_run_redactor_impl(
                 None  # set when efficient_ocr used; for combined_out_message
             )
             efficient_ocr_ocr_pages = None
+            # Pages processed via text extraction only that contain embedded images
+            # (image text not read by OCR); listed in *_pages_with_images.csv.
+            pages_with_images_not_ocr: List[dict] = []
 
             is_a_pdf = is_pdf(file_path) is True
             if (
@@ -3117,6 +3243,46 @@ def _choose_and_run_redactor_impl(
             if llm_model_name_text and not llm_model_name:
                 llm_model_name = llm_model_name_text
 
+            # Simple text extraction does not read text inside embedded images. Scan the
+            # processed pages for embedded images and list them for human/agent review.
+            # Page range mirrors the normalisation inside redact_text_pdf (page_min/page_max
+            # are 1-based here; 0 means first/last page).
+            if TEXT_EXTRACTION_IMAGE_REVIEW_ENABLED:
+                _img_scan_doc_pages = (
+                    pymupdf_doc.page_count
+                    if hasattr(pymupdf_doc, "page_count")
+                    else number_of_pages
+                )
+                _img_scan_start_1based = page_min if page_min >= 1 else 1
+                _img_scan_end_1based = (
+                    page_max
+                    if 0 < page_max <= _img_scan_doc_pages
+                    else _img_scan_doc_pages
+                )
+                _img_scan_pages_1based = list(
+                    range(_img_scan_start_1based, _img_scan_end_1based + 1)
+                )
+                pages_with_images_not_ocr.extend(
+                    _pages_with_embedded_images_not_ocr(
+                        file_path,
+                        _img_scan_pages_1based,
+                        TEXT_EXTRACTION_IMAGE_MIN_COVERAGE_FRACTION,
+                        min_embedded_image_px=TEXT_EXTRACTION_IMAGE_MIN_EMBEDDED_IMAGE_PX,
+                        pymupdf_doc=pymupdf_doc,
+                    )
+                )
+                if pages_with_images_not_ocr:
+                    _printed_img_pages = [
+                        str(d["page"]) for d in pages_with_images_not_ocr[:20]
+                    ]
+                    print(
+                        "Text extraction only: "
+                        + str(len(pages_with_images_not_ocr))
+                        + " page(s) contain embedded images whose text was not read by OCR: "
+                        + ", ".join(_printed_img_pages)
+                        + (", ..." if len(pages_with_images_not_ocr) > 20 else "")
+                    )
+
             # When selectable text + CUSTOM_VLM_*: keep text from PDF, run VLM (face/signature) on images only.
             # Backend from CUSTOM_VLM_BACKEND (bedrock_vlm, inference_vlm, transformers_vlm).
             _vlm_backend_available_selectable = (
@@ -4000,6 +4166,32 @@ def _choose_and_run_redactor_impl(
                 except Exception as qa_exc:
                     print(f"Post-redaction Pass 1 QA failed: {qa_exc}")
 
+        # Write the list of pages with embedded images not read by OCR (text extraction
+        # only), so a human or agent can review them for potentially missed text.
+        if pages_with_images_not_ocr:
+            pages_with_images_file_path = orig_pdf_file_path + "_pages_with_images.csv"
+            # Add page range suffix if partial processing
+            pages_with_images_file_path = add_page_range_suffix_to_file_path(
+                pages_with_images_file_path,
+                page_min,
+                current_loop_page,
+                number_of_pages,
+                page_max,
+            )
+            _pages_with_images_df = pd.DataFrame(pages_with_images_not_ocr)
+            if isinstance(pages_with_images_file_path, str):
+                _pages_with_images_df.to_csv(
+                    pages_with_images_file_path, index=None, encoding="utf-8-sig"
+                )
+                if pages_with_images_file_path not in out_file_paths:
+                    out_file_paths.append(pages_with_images_file_path)
+            else:
+                _pages_with_images_df.to_csv(
+                    pages_with_images_file_path[0], index=None, encoding="utf-8-sig"
+                )
+                if pages_with_images_file_path[0] not in out_file_paths:
+                    out_file_paths.append(pages_with_images_file_path[0])
+
         # Make a combined message for the file
         if isinstance(combined_out_message, list):
             combined_out_message = "\n".join(combined_out_message)
@@ -4022,6 +4214,22 @@ def _choose_and_run_redactor_impl(
                 + " page(s) via text extraction, "
                 + str(efficient_ocr_ocr_pages)
                 + " page(s) via full OCR."
+            )
+
+        if pages_with_images_not_ocr:
+            _sep = "\n" if combined_out_message else ""
+            _flagged_img_pages = [d["page"] for d in pages_with_images_not_ocr]
+            _shown_img_pages = ", ".join(str(p) for p in _flagged_img_pages[:20])
+            if len(_flagged_img_pages) > 20:
+                _shown_img_pages += ", ..."
+            combined_out_message = (
+                combined_out_message
+                + _sep
+                + "Warning: "
+                + str(len(_flagged_img_pages))
+                + " page(s) contain embedded images that were not read by OCR (text extraction only), so text inside images may have been missed (pages: "
+                + _shown_img_pages
+                + "). See the *_pages_with_images.csv output and review these pages."
             )
 
         toc = time.perf_counter()

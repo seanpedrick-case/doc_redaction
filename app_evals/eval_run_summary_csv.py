@@ -85,6 +85,10 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "ocr_gold_recall_cov90",
     "ocr_gold_precision_cov90",
     "ocr_gold_cov90_skipped",
+    "ocr_gold_f1_ink90",
+    "ocr_gold_recall_ink90",
+    "ocr_gold_precision_ink90",
+    "ocr_gold_ink90_skipped",
     "policy_extraction_must_redact_f1",
     "policy_extraction_deny_list_f1",
     "run_dir",
@@ -663,6 +667,22 @@ def _fill_deterministic_tier_columns(
         # No ocr_gold_cov90.json (pre-refresh run): mirror the text-only skip
         # flag but leave the cov90 scores blank.
         row["ocr_gold_cov90_skipped"] = True
+
+    ocr_ink90 = _read_run_json(run_dir, "ocr_gold_ink90.json")
+    if ocr_ink90 is not None:
+        if ocr_ink90.get("skipped"):
+            row["ocr_gold_ink90_skipped"] = True
+        else:
+            row["ocr_gold_f1_ink90"] = ocr_ink90.get("f1", "")
+            row["ocr_gold_recall_ink90"] = ocr_ink90.get("recall", "")
+            row["ocr_gold_precision_ink90"] = ocr_ink90.get("precision", "")
+            row["ocr_gold_ink90_skipped"] = False
+    elif _is_truthy_metric(_metric_field(metrics, "ocr_gold", "skipped")) or (
+        ocr is not None and ocr.get("skipped")
+    ):
+        # No ocr_gold_ink90.json (pre-refresh run): mirror the text-only skip
+        # flag but leave the ink90 scores blank.
+        row["ocr_gold_ink90_skipped"] = True
 
     ext = _read_run_json(run_dir, "policy_extraction.json")
     if ext is not None:

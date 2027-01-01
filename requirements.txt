@@ -6,7 +6,7 @@ numpy>=2,<2.5.0
 pandas>=2.3.3,<4
 bleach>=6.4.0,<7
 polars>=1.44,<2
-pyarrow>=25.0.1,<26
+pyarrow>=26.0.1,<27
 openpyxl>=3.1.5,<4
 boto3>=1.44.3,<2
 python-dotenv>=1.2.4,<2
@@ -35,7 +35,7 @@ python-docx>=1.2.0,<2
 gradio>=6.34.0,<7
 gradio-pdf-redaction>=0.0.25,<1
 gradio_image_annotation_redaction>=0.7.4,<1 # Custom annotator version with rotation, zoom, labels, and box IDs
-spaces
+spaces>=0.53.0,<1
 
 # --- AWS Lambda runtime ---
 awslambdaric>=4.2.3,<5

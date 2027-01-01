@@ -27,6 +27,10 @@ config/*
 !config/agent.env.example
 !config/docker_app_config.env.example
 !config/app_config.env.example
+!config/app_config_benchmark_local.env.example
+!config/app_config_benchmark_aws.env.example
+!config/agent_benchmark_local.env.example
+!config/agent_benchmark_aws.env.example
 workspace/*
 user_guide/*
 _extensions/*

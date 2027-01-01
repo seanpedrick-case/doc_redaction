@@ -129,3 +129,32 @@ def test_hf_space_deployment_skill_written_before_readonly(
     text = skill.read_text(encoding="utf-8")
     assert "https://example-redaction.hf.space" in text
     assert "host.docker.internal" in text
+
+
+def test_sync_tolerates_transient_copy_failure(workspace_layout, monkeypatch, capsys):
+    repo, ws, pws = workspace_layout
+    bad = repo / "skills" / "bad_skill.txt"
+    bad.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(pws, "_COPY_RETRY_DELAY_S", 0)
+
+    real_copy = pws._copy_to_workspace
+    attempts = {}
+
+    def flaky(src, dest):
+        attempts[src] = attempts.get(src, 0) + 1
+        if src == bad:
+            raise FileNotFoundError(2, "No such file or directory", str(dest))
+        return real_copy(src, dest)
+
+    monkeypatch.setattr(pws, "_copy_to_workspace", flaky)
+
+    dest = pws.sync_repo_skills_to_workspace(force=True)
+
+    assert attempts[bad] == 2  # retried once, then skipped with a warning
+    assert not (dest / "bad_skill.txt").exists()
+    # The sync continued past the failure instead of aborting app startup.
+    assert (dest / "doc-redaction-app" / "SKILL.md").is_file()
+    assert (dest / "Example prompt partnership.txt").is_file()
+    err = capsys.readouterr().err
+    assert "warning" in err.lower()
+    assert "bad_skill.txt" in err

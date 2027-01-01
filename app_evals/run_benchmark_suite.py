@@ -1313,20 +1313,6 @@ def _run_agent_surface(
         case_dir=case_dir, out_dir=Path(out_dir), gates=gates
     )
 
-    try:
-        from eval_run_summary_csv import append_regression_run_row
-
-        append_regression_run_row(
-            gates=gates,
-            run_dir=out_dir,
-            gold_case_dir=case_dir,
-            orchestrator=orchestrator,
-            run_source="benchmark_agent",
-            deepeval_metrics=deepeval_metrics,
-        )
-    except ImportError:
-        pass
-
     summary_path = out_dir / "eval_summary.json"
     if not summary_path.is_file():
         policy = gates.policy_gate or {}
@@ -1346,6 +1332,22 @@ def _run_agent_surface(
             "metrics": deepeval_metrics or [],
         }
         summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    # Append the CSV row only after eval_summary.json exists on disk: the row
+    # builder populates eval_summary_file only when the file is present.
+    try:
+        from eval_run_summary_csv import append_regression_run_row
+
+        append_regression_run_row(
+            gates=gates,
+            run_dir=out_dir,
+            gold_case_dir=case_dir,
+            orchestrator=orchestrator,
+            run_source="benchmark_agent",
+            deepeval_metrics=deepeval_metrics,
+        )
+    except ImportError:
+        pass
 
     return record
 
@@ -1688,6 +1690,10 @@ _SUITE_SUMMARY_METRIC_COLUMNS: tuple[str, ...] = (
     "ocr_gold_recall_cov90",
     "ocr_gold_precision_cov90",
     "ocr_gold_cov90_skipped",
+    "ocr_gold_f1_ink90",
+    "ocr_gold_recall_ink90",
+    "ocr_gold_precision_ink90",
+    "ocr_gold_ink90_skipped",
     "policy_extraction_must_redact_f1",
     "policy_extraction_deny_list_f1",
     "follow_up_steer_count",
@@ -1780,6 +1786,10 @@ def _suite_summary_rows(
                     "_recall_cov90",
                     "_precision_cov90",
                     "_cov90",
+                    "_f1_ink90",
+                    "_recall_ink90",
+                    "_precision_ink90",
+                    "_ink90",
                     "_f1",
                     "_recall",
                     "_precision",

@@ -3,12 +3,15 @@
 
 For every run dir containing ``ocr_gold.json`` under the runs root, recompute
 the gold-vs-run OCR word comparison at ``bbox_iou_threshold=0.75`` (write
-``ocr_gold_iou75.json``) and at text-only matching gated on >= 0.90 gold-box
-coverage (write ``ocr_gold_cov90.json``) beside it. Then rebuild
+``ocr_gold_iou75.json``), at text-only matching gated on >= 0.90 gold-box
+coverage (write ``ocr_gold_cov90.json``), and at text-only matching gated on
+>= 0.90 ink-pixel coverage inside the gold word box (write
+``ocr_gold_ink90.json``; needs the source document, resolved from the gold
+case manifest or the benchmark case dir). Then rebuild
 ``eval_run_summary.csv`` and refresh the metric columns of
 ``benchmark_run_summary.csv`` in place (base columns such as git_commit /
 settings are preserved), adding the ``ocr_gold_*_iou75`` / ``ocr_gold_*_cov90``
-columns for all historical runs.
+/ ``ocr_gold_*_ink90`` columns for all historical runs.
 
 Example::
 
@@ -31,6 +34,7 @@ if str(_EVAL) not in sys.path:
 
 IOU75_THRESHOLD = 0.75
 COV90_THRESHOLD = 0.90
+INK90_THRESHOLD = 0.90
 
 
 def _repo_root() -> Path:
@@ -55,6 +59,7 @@ def _refresh_run_ocr_report(
     out_name: str,
     bbox_iou_threshold: float | None,
     gold_coverage_threshold: float | None,
+    ink_coverage_threshold: float | None = None,
 ) -> dict | None:
     from compare_ocr_words_csvs import compare_ocr_gold_for_run
     from refresh_eval_geometry import _gold_case_from_run, _resolve_gold_case_dir
@@ -67,6 +72,7 @@ def _refresh_run_ocr_report(
             "skip_reason": "no resolvable gold_case dir",
             "bbox_iou_threshold": bbox_iou_threshold,
             "gold_coverage_threshold": gold_coverage_threshold,
+            "ink_coverage_threshold": ink_coverage_threshold,
         }
     else:
         report = compare_ocr_gold_for_run(
@@ -74,6 +80,7 @@ def _refresh_run_ocr_report(
             run_dir=run_dir,
             bbox_iou_threshold=bbox_iou_threshold,
             gold_coverage_threshold=gold_coverage_threshold,
+            ink_coverage_threshold=ink_coverage_threshold,
         ).to_dict()
     (run_dir / out_name).write_text(
         json.dumps(report, indent=2, default=str), encoding="utf-8"
@@ -90,6 +97,12 @@ def refresh_run_ocr_iou75(ocr_json: Path, repo_root: Path) -> dict | None:
 def refresh_run_ocr_cov90(ocr_json: Path, repo_root: Path) -> dict | None:
     return _refresh_run_ocr_report(
         ocr_json, repo_root, "ocr_gold_cov90.json", 0, COV90_THRESHOLD
+    )
+
+
+def refresh_run_ocr_ink90(ocr_json: Path, repo_root: Path) -> dict | None:
+    return _refresh_run_ocr_report(
+        ocr_json, repo_root, "ocr_gold_ink90.json", 0, None, INK90_THRESHOLD
     )
 
 
@@ -166,8 +179,9 @@ def _build_parser() -> argparse.ArgumentParser:
     repo = _repo_root()
     p = argparse.ArgumentParser(
         description=(
-            "Back-fill ocr_gold_iou75.json (word IoU>=0.75) and ocr_gold_cov90.json "
-            "(>=0.90 gold-box coverage) and rebuild CSVs."
+            "Back-fill ocr_gold_iou75.json (word IoU>=0.75), ocr_gold_cov90.json "
+            "(>=0.90 gold-box coverage) and ocr_gold_ink90.json (>=0.90 ink-pixel "
+            "coverage) and rebuild CSVs."
         )
     )
     p.add_argument(
@@ -197,7 +211,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--no-rebuild-csv",
         action="store_true",
-        help="Only write ocr_gold_iou75.json / ocr_gold_cov90.json per run.",
+        help="Only write ocr_gold_iou75.json / ocr_gold_cov90.json / ocr_gold_ink90.json per run.",
     )
     return p
 
@@ -214,7 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     for ocr_json in run_dirs:
         report = refresh_run_ocr_iou75(ocr_json, repo_root)
         cov90 = refresh_run_ocr_cov90(ocr_json, repo_root)
-        if report is None or cov90 is None:
+        ink90 = refresh_run_ocr_ink90(ocr_json, repo_root)
+        if report is None or cov90 is None or ink90 is None:
             continue
         if report.get("skipped"):
             skipped += 1
@@ -224,11 +239,16 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             updated += 1
+            ink90_txt = (
+                f"f1_ink90={ink90.get('f1'):.4f} "
+                if not ink90.get("skipped")
+                else f"ink90 skipped ({ink90.get('skip_reason')}) "
+            )
             print(
                 f"{ocr_json.parent.name}: f1_iou75={report.get('f1'):.4f} "
                 f"recall={report.get('recall'):.4f} precision={report.get('precision'):.4f} "
                 f"f1_cov90={cov90.get('f1'):.4f} recall_cov90={cov90.get('recall'):.4f} "
-                f"precision_cov90={cov90.get('precision'):.4f}"
+                f"precision_cov90={cov90.get('precision'):.4f} {ink90_txt}"
             )
 
     if not args.no_rebuild_csv:

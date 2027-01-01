@@ -312,6 +312,64 @@ def test_write_session_post_run_eval_stamps_hybrid_flag_in_meta(monkeypatch, tmp
     assert manifest["run_hybrid_textract_bedrock_vlm"] is True
 
 
+def test_write_session_post_run_eval_stamps_harness_arn_in_meta(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+    monkeypatch.delenv("AGENTCORE_HARNESS_ARN", raising=False)
+    # Skip the LLM-judge metrics; only the meta/summary stamping is under test.
+    import post_run_eval as _pre
+
+    monkeypatch.setattr(_pre, "score_post_run_metrics", lambda **kwargs: [])
+    arn = "arn:aws:bedrock-agentcore:eu-west-2:123:harness/test"
+    path = write_session_post_run_eval(
+        session_hash="harnessarn",
+        tool_events=[],
+        task_instructions="redact",
+        assistant_output="done",
+        workspace_root=tmp_path,
+        gold_case_dir=None,
+        force=True,
+        model_name="anthropic.claude-haiku-5-5",
+        harness_arn=arn,
+    )
+    assert path is not None
+    run_dir = path.parent
+    meta = json.loads((run_dir / "gradio_run_meta.json").read_text(encoding="utf-8"))
+    assert meta["model_name"] == "anthropic.claude-haiku-5-5"
+    assert meta["agentcore_harness_arn"] == arn
+    summary = json.loads((run_dir / "eval_summary.json").read_text(encoding="utf-8"))
+    assert summary["model_name"] == "anthropic.claude-haiku-5-5"
+    assert summary["agentcore_harness_arn"] == arn
+
+
+def test_write_session_post_run_eval_harness_arn_env_fallback(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_WORKSPACE_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "AGENT_EVAL_RUN_SUMMARY_CSV_PATH", str(tmp_path / "eval_run_summary.csv")
+    )
+    arn = "arn:aws:bedrock-agentcore:eu-west-2:123:harness/envfallback"
+    monkeypatch.setenv("AGENTCORE_HARNESS_ARN", arn)
+    import post_run_eval as _pre
+
+    monkeypatch.setattr(_pre, "score_post_run_metrics", lambda **kwargs: [])
+    path = write_session_post_run_eval(
+        session_hash="harnessarnenv",
+        tool_events=[],
+        task_instructions="redact",
+        assistant_output="done",
+        workspace_root=tmp_path,
+        gold_case_dir=None,
+        force=True,
+    )
+    assert path is not None
+    meta = json.loads(
+        (path.parent / "gradio_run_meta.json").read_text(encoding="utf-8")
+    )
+    assert meta["agentcore_harness_arn"] == arn
+
+
 def test_effective_hybrid_ocr_env_env_fallback(monkeypatch):
     # tools.config caches module-level constants at first import; drop the
     # cached module so the monkeypatched env is what gets read.
